@@ -1,0 +1,22 @@
+{
+  "nome": "dnsprobe",
+  "origem": "porta-sem-ferramenta",
+  "servico": "domain",
+  "porta": 53,
+  "argv": [
+    "dnsprobe",
+    "-port",
+    "{{porta}}",
+    "-json",
+    "{{host}}"
+  ],
+  "eventos": [
+    "finding",
+    "port",
+    "log"
+  ],
+  "porque": "O dnsenum existente enumera nomes de um domínio; nada no arsenal interroga o PRÓPRIO servidor em ip:53. Esta sonda mede o que ele entrega a um desconhecido: versão via CHAOS TXT, recursão aberta (com controle RD=0 e checagem do bit AA), fator de amplificação UDP e transferência de zona (AXFR) quando há zona conhecida.",
+  "teste_imagem": "alpine:3",
+  "teste_preparo": "apk add --no-cache dnsmasq \u0026\u0026 exec dnsmasq -k --user=root --log-facility=- --port=53 --no-resolv --no-hosts",
+  "criada": "2026-11-17T17:44:44.30903458Z"
+}

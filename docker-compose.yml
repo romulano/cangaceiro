@@ -1,0 +1,28 @@
+services:
+  cangaceiro:
+    build: .
+    environment:
+      ALFRED_BASE_URL: ${ALFRED_BASE_URL:-http://host.docker.internal:8765/v1}
+      ALFRED_TOKEN: ${ALFRED_TOKEN:-}
+      CANGACEIRO_MODEL: ${CANGACEIRO_MODEL:-sonnet}
+      CANGACEIRO_SCOPE: ${CANGACEIRO_SCOPE:-}
+      CANGACEIRO_WEB_TOKEN: ${CANGACEIRO_WEB_TOKEN:-}
+      BRAVE_API_KEY: ${BRAVE_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8799:8799"
+    volumes:
+      - ./data-tasks:/app/data-tasks
+      - ./work:/app/work
+      - ./programas:/app/programas
+      - gocache:/root/.cache/go-build
+    restart: unless-stopped
+
+networks:
+  default:
+    name: ${CANGACEIRO_NETWORK:-cangaceiro_net}
+    external: ${CANGACEIRO_NETWORK_EXTERNAL:-false}
+
+volumes:
+  gocache:

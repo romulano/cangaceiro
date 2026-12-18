@@ -1,0 +1,22 @@
+{
+  "nome": "kdcprobe",
+  "origem": "porta-sem-ferramenta",
+  "servico": "kerberos-sec",
+  "porta": 88,
+  "argv": [
+    "kdcprobe",
+    "-port",
+    "{{porta}}",
+    "-json",
+    "{{host}}"
+  ],
+  "eventos": [
+    "finding",
+    "port",
+    "log"
+  ],
+  "porque": "Descobre, sem credencial e com uma única requisição AS-REQ, se o KDC responde, qual realm ele serve, quais tipos de criptografia anuncia (inclusive DES) e se um principal nomeado dispensa pré-autenticação (AS-REP roastable). O kerbrute só enumera ou força usuários e não responde a nenhuma dessas perguntas.",
+  "teste_imagem": "debian:bookworm-slim",
+  "teste_preparo": "set -e\nexport DEBIAN_FRONTEND=noninteractive\napt-get update\napt-get install -y --no-install-recommends krb5-kdc krb5-admin-server\nmkdir -p /etc/krb5kdc /var/lib/krb5kdc\ncat \u003e /etc/krb5.conf \u003c\u003c'EOF'\n[libdefaults]\n default_realm = EXAMPLE.TEST\n dns_lookup_kdc = false\n[realms]\n EXAMPLE.TEST = {\n  kdc = 127.0.0.1\n }\n[logging]\n kdc = STDERR\n default = STDERR\nEOF\ncat \u003e /etc/krb5kdc/kdc.conf \u003c\u003c'EOF'\n[kdcdefaults]\n kdc_ports = 88\n kdc_tcp_ports = 88\n[realms]\n EXAMPLE.TEST = {\n  database_name = /var/lib/krb5kdc/principal\n  key_stash_file = /etc/krb5kdc/stash\n  acl_file = /etc/krb5kdc/kadm5.acl\n }\n[logging]\n kdc = STDERR\n default = STDERR\nEOF\necho '*/admin *' \u003e /etc/krb5kdc/kadm5.acl\nkdb5_util create -s -r EXAMPLE.TEST -P masterpw\nkadmin.local -q 'addprinc -pw userpw alice'\nexec krb5kdc -n",
+  "criada": "2026-11-17T17:42:57.944172805Z"
+}

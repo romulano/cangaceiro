@@ -1,0 +1,42 @@
+/cangaceiro
+cangaceiro.old
+cangaceiro.old.*
+cangaceiro.exe
+.gocache/
+work/
+work-*/
+data/
+data-*/
+.env
+cangaceiro.json
+
+# binários compilados das ferramentas do arsenal (arquivos sem extensão)
+programas/**/*
+!programas/**/
+!programas/**/*.*
+!programas/**/Dockerfile
+
+# dados de execução, loot e segredos locais
+programas/**/logs/
+programas/**/motor-tmp/
+programas/**/motor-fatos.json
+programas/**/pid.txt
+programas/**/oob-logs/
+programas/**/evid/
+programas/revezador/proxies.txt
+programas/timeroast/sntp.txt
+__pycache__/
+*.pyc
+*.bak*
+programas/redisaudit/
+avaliacao/
+
+# wordlists de terceiros, logs e material de engajamentos específicos
+programas/seclists/
+server.log
+solve-back/
+.modificador-build.novo
+
+#pastas (ctf, ambiente de testes)
+ctf-labs/*
+ambientes/*

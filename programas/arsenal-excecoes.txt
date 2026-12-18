@@ -1,0 +1,11 @@
+# arsenal-excecoes.txt — ferramentas isentas de parte do contrato do arsenal
+# (build.sh contrato; Fase 10.4 do IMPLEMENTACAO.md). Uma por linha:
+#   <ferramenta> <item> <motivo>
+# Itens: json (não emite NDJSON com -json). Sem motivo a linha é recusada.
+visual-web  json  é o painel, não uma sonda
+revezador   json  rodízio de proxies: serviço local, não produz fato
+ctf-host    json  escreve no hosts.txt do operador; a saída é o próprio registro
+tcprelay    json  repassador de porta para pivô: canal, não sonda
+pspy        json  monitor de processos dentro do alvo: saída é para leitura humana ao vivo
+vigia       json  supervisor do ctfmotor: seu diário é vigia.ndjson na pasta da corrida
+deteccao    json  gera o pacote de detecção em arquivos (sigma, suricata, ioc), não emite eventos

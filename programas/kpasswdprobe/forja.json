@@ -1,0 +1,22 @@
+{
+  "nome": "kpasswdprobe",
+  "origem": "porta-sem-ferramenta",
+  "servico": "kpasswd5",
+  "porta": 464,
+  "argv": [
+    "kpasswdprobe",
+    "-port",
+    "{{porta}}",
+    "-json",
+    "{{host}}"
+  ],
+  "eventos": [
+    "finding",
+    "port",
+    "log"
+  ],
+  "porque": "Nenhuma ferramenta do arsenal fala o protocolo de troca de senha Kerberos (RFC 3244, porta 464). O kdcprobe e o kerbrute só tocam a porta 88. Esta sonda confirma se o kpasswd responde em TCP e UDP e coleta o que ele entrega sem credencial (realm, principal kadmin/changepw, código de erro), sem tentar senha.",
+  "teste_imagem": "debian:bookworm-slim",
+  "teste_preparo": "printf '#!/bin/sh\\nexit 101\\n' \u003e /usr/sbin/policy-rc.d \u0026\u0026 chmod +x /usr/sbin/policy-rc.d \u0026\u0026 export DEBIAN_FRONTEND=noninteractive \u0026\u0026 apt-get update \u0026\u0026 apt-get install -y --no-install-recommends krb5-admin-server krb5-kdc \u0026\u0026 printf '[libdefaults]\\n default_realm = TEST.LOCAL\\n[realms]\\n TEST.LOCAL = {\\n  kdc = 127.0.0.1\\n  admin_server = 127.0.0.1\\n }\\n' \u003e /etc/krb5.conf \u0026\u0026 mkdir -p /etc/krb5kdc /var/lib/krb5kdc \u0026\u0026 printf '[realms]\\n TEST.LOCAL = {\\n  database_name = /var/lib/krb5kdc/principal\\n  acl_file = /etc/krb5kdc/kadm5.acl\\n  key_stash_file = /etc/krb5kdc/stash\\n }\\n' \u003e /etc/krb5kdc/kdc.conf \u0026\u0026 echo '*/admin *' \u003e /etc/krb5kdc/kadm5.acl \u0026\u0026 kdb5_util create -s -P testpass123 -r TEST.LOCAL \u0026\u0026 exec kadmind -nofork",
+  "criada": "2026-11-17T18:30:58.649100773Z"
+}

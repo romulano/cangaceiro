@@ -1,0 +1,22 @@
+{
+  "nome": "nbtprobe",
+  "origem": "porta-sem-ferramenta",
+  "servico": "netbios-ssn",
+  "porta": 139,
+  "argv": [
+    "nbtprobe",
+    "-port",
+    "{{porta}}",
+    "-json",
+    "{{host}}"
+  ],
+  "eventos": [
+    "finding",
+    "port",
+    "log"
+  ],
+  "porque": "Nenhuma ferramenta do arsenal fala NBSS na 139/tcp. Esta confirma o serviço pelo session request, tenta poucos called names, negocia o dialeto SMB (SMB1, assinatura exigida ou não) e consulta a tabela de nomes NBSTAT na UDP 137, tudo sem credencial.",
+  "teste_imagem": "debian:bookworm-slim",
+  "teste_preparo": "export DEBIAN_FRONTEND=noninteractive \u0026\u0026 apt-get update \u0026\u0026 apt-get install -y --no-install-recommends samba \u0026\u0026 mkdir -p /srv/pub /run/samba /var/lib/samba/private \u0026\u0026 printf '[global]\\n workgroup = WORKGROUP\\n server role = standalone server\\n smb ports = 139 445\\n map to guest = Bad User\\n log level = 1\\n[pub]\\n path = /srv/pub\\n read only = yes\\n guest ok = yes\\n' \u003e /etc/samba/smb.conf \u0026\u0026 exec smbd --foreground --debug-stdout --no-process-group --configfile=/etc/samba/smb.conf",
+  "criada": "2026-11-17T18:28:56.202322184Z"
+}

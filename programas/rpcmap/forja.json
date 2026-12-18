@@ -1,0 +1,22 @@
+{
+  "nome": "rpcmap",
+  "origem": "ia-pediu:rpcmap",
+  "servico": "rpcbind",
+  "porta": 111,
+  "argv": [
+    "rpcmap",
+    "-port",
+    "{{porta}}",
+    "-json",
+    "{{host}}"
+  ],
+  "eventos": [
+    "finding",
+    "port",
+    "log"
+  ],
+  "porque": "Nenhuma ferramenta do arsenal fala ONC RPC. A rpcmap faz um DUMP anônimo no portmapper (v2) e mostra quais programas RPC (NFS, mountd, NIS, nlockmgr e outros) estão registrados e em que portas. Quando há mountd em TCP, também faz um EXPORT anônimo e lista os exports e a quem estão abertos. Hoje a porta 111 entra no relatório como vista e não testada.",
+  "teste_imagem": "debian:bookworm-slim",
+  "teste_preparo": "apt-get update \u0026\u0026 apt-get install -y --no-install-recommends rpcbind netbase \u0026\u0026 mkdir -p /run/rpcbind \u0026\u0026 exec rpcbind -f -w",
+  "criada": "2026-11-12T12:39:16.598960731Z"
+}

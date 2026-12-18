@@ -1,0 +1,13 @@
+.git
+.gitignore
+data/
+work/
+code/
+_pwvendor/
+programas/
+cangaceiro
+cangaceiro-bin
+*.log
+*.out
+.DS_Store
+.env

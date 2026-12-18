@@ -1,0 +1,119 @@
+package tool
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"cangaceiro/store"
+)
+
+type Knowledge struct {
+	Store *store.KnowledgeStore
+}
+
+func (k *Knowledge) Name() string { return "knowledge" }
+
+func (k *Knowledge) Description() string {
+	return "Consulta a BASE DE CONHECIMENTO DE ATAQUE (padrões conhecidos de bug bounty/CVE/HackerOne). " +
+		"Use antes de atacar uma superfície para puxar a técnica concreta de um padrão (como explorar, o que testar). " +
+		"action='search' + query (palavras-chave do alvo, ex.: 'jwt none', 'idor id', 'ssrf webhook') devolve os padrões que casam; " +
+		"opcionalmente passe domain=<slug> para estreitar a um domínio do mapa (ex.: active-directory, acesso-identidade, injecao, ssrf-redirect, arquivos-exec, api, cripto, logica-negocio, config-exposicao, rede-infra, binario, nuvem, ia-agentes, posexploracao, mobile, recon); " +
+		"action='get' + id devolve a entrada completa; action='list' devolve o índice. Prefira search quando tiver um alvo concreto em mãos."
+}
+
+func (k *Knowledge) Schema() json.RawMessage {
+	return json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "action": {"type": "string", "enum": ["search", "get", "list"], "description": "search (por palavras-chave), get (por id) ou list (índice)."},
+    "query": {"type": "string", "description": "palavras-chave para action=search (ex.: 'jwt alg none', 'upload pdf ghostscript')."},
+    "domain": {"type": "string", "description": "opcional: estreita o search a um domínio do mapa (ex.: 'active-directory', 'acesso-identidade', 'injecao')."},
+    "id": {"type": "string", "description": "id da entrada para action=get."},
+    "limit": {"type": "integer", "description": "máx. de resultados (search/list; padrão 8)."}
+  },
+  "required": ["action"]
+}`)
+}
+
+func (k *Knowledge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
+	if k.Store == nil {
+		return "base de conhecimento indisponível", nil
+	}
+	var a struct {
+		Action string `json:"action"`
+		Query  string `json:"query"`
+		Domain string `json:"domain"`
+		ID     string `json:"id"`
+		Limit  int    `json:"limit"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "", fmt.Errorf("argumentos inválidos: %w", err)
+	}
+	limit := a.Limit
+	if limit <= 0 {
+		limit = 8
+	}
+	switch strings.ToLower(strings.TrimSpace(a.Action)) {
+	case "get":
+		e, ok := k.Store.Get(strings.TrimSpace(a.ID))
+		if !ok {
+			return "nenhuma entrada com id " + a.ID, nil
+		}
+		return formatEntry(e), nil
+	case "list":
+		idx := k.Store.Index(limit * 4)
+		if idx == "" {
+			return "base de conhecimento vazia (nenhum padrão habilitado).", nil
+		}
+		return idx, nil
+	default:
+		hits := k.Store.SearchIn(a.Query, a.Domain, limit)
+		if len(hits) == 0 {
+			if strings.TrimSpace(a.Domain) != "" {
+				return fmt.Sprintf("nenhum padrão casou com %q no domínio %q. Tente sem domain, ou outro domínio do mapa.", a.Query, a.Domain), nil
+			}
+			return fmt.Sprintf("nenhum padrão casou com %q. Tente termos mais gerais (ex.: 'auth', 'idor', 'ssrf', 'jwt', 'upload').", a.Query), nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%d padrão(ões) para %q:\n", len(hits), a.Query)
+		for _, e := range hits {
+			b.WriteString("\n")
+			b.WriteString(formatEntry(e))
+		}
+		return strings.TrimRight(b.String(), "\n"), nil
+	}
+}
+
+func formatEntry(e store.Knowledge) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "### %s  [id=%s · %s", e.Title, e.ID, firstNonEmpty(e.Category, "geral"))
+	if e.Domain != "" {
+		b.WriteString(" · dom:" + e.Domain)
+	}
+	if e.Severity != "" {
+		b.WriteString(" · " + e.Severity)
+	}
+	b.WriteString("]\n")
+	if strings.TrimSpace(e.Trigger) != "" {
+		b.WriteString("Quando: " + strings.TrimSpace(e.Trigger) + "\n")
+	}
+	if len(e.Tags) > 0 {
+		b.WriteString("Tags: " + strings.Join(e.Tags, ", ") + "\n")
+	}
+	if strings.TrimSpace(e.Technique) != "" {
+		b.WriteString(strings.TrimSpace(e.Technique) + "\n")
+	}
+	if strings.TrimSpace(e.SourceURL) != "" {
+		b.WriteString("Fonte: " + e.SourceURL + "\n")
+	}
+	return b.String()
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
