@@ -24,7 +24,7 @@ Ctrl+C / SIGTERM encerram de forma limpa.
 
 ## Exemplo
 
-    ./exfilcatcher -addr 172.17.0.1 -port 9877 -out /tmp/alfred-598lmkmg/exfil_capture.txt -duration 60s
+    ./exfilcatcher -addr 172.17.0.1 -port 9877 -out /tmp/arauto-598lmkmg/exfil_capture.txt -duration 60s
 
 Teste:
 

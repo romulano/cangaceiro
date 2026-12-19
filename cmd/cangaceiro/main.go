@@ -133,8 +133,8 @@ func genToken() string {
 func main() {
 	loadConfig()
 	var (
-		baseURL     = flag.String("base-url", env("ALFRED_BASE_URL", "http://127.0.0.1:8765/v1"), "endpoint OpenAI-compatível")
-		token       = flag.String("token", env("ALFRED_TOKEN", ""), "Bearer token do LLM")
+		baseURL     = flag.String("base-url", env("ARAUTO_BASE_URL", "http://127.0.0.1:8765/v1"), "endpoint OpenAI-compatível")
+		token       = flag.String("token", env("ARAUTO_TOKEN", ""), "Bearer token do LLM")
 		model       = flag.String("model", env("CANGACEIRO_MODEL", "sonnet"), "modelo a usar")
 		workdir     = flag.String("workdir", env("CANGACEIRO_WORKDIR", "./work"), "diretório de trabalho das ferramentas")
 		dataDir     = flag.String("data", env("CANGACEIRO_DATA", ""), "diretório de dados (CA, tráfego, achados, banco); vazio = sempre a base padrão data-tasks")
@@ -1104,7 +1104,7 @@ func seedLLMProfile(ps *store.ProfileStore, baseURL, token, model string) {
 		return
 	}
 	ps.Add(store.LLMProfile{
-		Name: "alfred (padrão)", Format: "openai", Model: model,
+		Name: "arauto (padrão)", Format: "openai", Model: model,
 		BaseURL: baseURL, APIKey: token, MaxTokens: 16384, Streaming: false, Active: true,
 	})
 }

@@ -55,17 +55,17 @@ Um painel no navegador para acompanhar tudo ao vivo: fila de **tarefas** isolada
 transcrição da IA, hipóteses em andamento, cadeia de ataque, achados, ativos,
 tráfego gravado, fatos, inteligência de CVE, perfis de LLM, proxies/VPNs e laudo.
 
-## LLM recomendado: alfred
+## LLM recomendado: arauto
 
 O Cangaceiro fala com qualquer LLM pelo formato da API da OpenAI, e você pode
 cadastrar vários perfis e alternar entre eles pelo painel. A recomendação é usar o
-**[alfred](https://github.com/romulano/alfred)**: um gateway local compatível com a
+**[arauto](https://github.com/romulano/arauto)**: um gateway local compatível com a
 OpenAI, com chamada de ferramentas, que permite escolher o modelo (Claude, GPT,
 modelos locais via Ollama, OpenRouter e outros) sem mudar nada no Cangaceiro.
 
 ```bash
-# com o alfred rodando em http://127.0.0.1:8765/v1
-ALFRED_TOKEN=<seu-token> ./cangaceiro -serve -auto -scope 10.0.0.0/24
+# com o arauto rodando em http://127.0.0.1:8765/v1
+ARAUTO_TOKEN=<seu-token> ./cangaceiro -serve -auto -scope 10.0.0.0/24
 ```
 
 ## Começando
@@ -73,7 +73,7 @@ ALFRED_TOKEN=<seu-token> ./cangaceiro -serve -auto -scope 10.0.0.0/24
 **Com Docker:**
 
 ```bash
-cp .env.example .env    # defina ALFRED_TOKEN, CANGACEIRO_SCOPE e CANGACEIRO_WEB_TOKEN
+cp .env.example .env    # defina ARAUTO_TOKEN, CANGACEIRO_SCOPE e CANGACEIRO_WEB_TOKEN
 docker compose up --build -d
 # painel em http://127.0.0.1:8799
 ```

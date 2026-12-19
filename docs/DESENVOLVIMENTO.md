@@ -6,7 +6,7 @@ OpenAI (`/v1/chat/completions` com `tools`).
 ## Arquitetura
 
 ```
-você (terminal/UI) ──▶ agente (laço ReAct) ──POST /v1/chat/completions──▶ LLM (ex.: alfred)
+você (terminal/UI) ──▶ agente (laço ReAct) ──POST /v1/chat/completions──▶ LLM (ex.: arauto)
                            │  ◀── tool_calls ──────────────────────────────┘
                            ▼
                      portão de segurança (escopo + aprovação)

@@ -2,8 +2,8 @@ services:
   cangaceiro:
     build: .
     environment:
-      ALFRED_BASE_URL: ${ALFRED_BASE_URL:-http://host.docker.internal:8765/v1}
-      ALFRED_TOKEN: ${ALFRED_TOKEN:-}
+      ARAUTO_BASE_URL: ${ARAUTO_BASE_URL:-http://host.docker.internal:8765/v1}
+      ARAUTO_TOKEN: ${ARAUTO_TOKEN:-}
       CANGACEIRO_MODEL: ${CANGACEIRO_MODEL:-sonnet}
       CANGACEIRO_SCOPE: ${CANGACEIRO_SCOPE:-}
       CANGACEIRO_WEB_TOKEN: ${CANGACEIRO_WEB_TOKEN:-}

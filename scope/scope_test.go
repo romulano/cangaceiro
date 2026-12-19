@@ -7,7 +7,7 @@ import (
 
 func TestInScope(t *testing.T) {
 	s := Parse([]string{"127.0.0.1", "10.0.0.0/24", "exemplo.com", "*.lab.test"})
-	s.Deny("alfred")
+	s.Deny("arauto")
 
 	cases := []struct {
 		host string
@@ -22,7 +22,7 @@ func TestInScope(t *testing.T) {
 		{"lab.test", true},
 		{"a.lab.test", true},
 		{"outro.com", false},
-		{"alfred", false},
+		{"arauto", false},
 		{"8.8.8.8", false},
 	}
 	for _, c := range cases {
@@ -104,8 +104,8 @@ func TestInactiveScopeAllowsAll(t *testing.T) {
 	if !s.InScope("qualquer.com") {
 		t.Error("escopo vazio deveria permitir tudo")
 	}
-	s.Deny("alfred")
-	if s.InScope("alfred") {
+	s.Deny("arauto")
+	if s.InScope("arauto") {
 		t.Error("host negado deveria continuar fora mesmo com escopo vazio")
 	}
 }

@@ -3,7 +3,7 @@ services:
     network_mode: host
     command: ["-serve", "-auto", "-addr", "127.0.0.1:8799"]
     environment:
-      ALFRED_BASE_URL: ${ALFRED_BASE_URL:-http://127.0.0.1:8765/v1}
+      ARAUTO_BASE_URL: ${ARAUTO_BASE_URL:-http://127.0.0.1:8765/v1}
     ports: !reset []
     extra_hosts: !reset []
     networks: !reset []

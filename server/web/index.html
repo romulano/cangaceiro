@@ -1657,7 +1657,7 @@ async function openTaskForm(task){
       <div class="formrow">
         <label>Limite de uso do plano (%)<input id="tf-usage" class="inp" type="number" min="0" max="100" step="0.5" value="${nv(ed&&task.usage_limit_pct?task.usage_limit_pct:'')}" placeholder="sem limite"></label>
         <label>Conferir o uso a cada<input id="tf-usage-every" class="inp" type="number" min="0" value="${nv(ed&&task.usage_check_every?task.usage_check_every:'')}" placeholder="5 chamadas"></label>
-        <span class="muted" style="align-self:end;font-size:11px">Ao iniciar, lê a % já usada do plano no alfred e para quando subir este tanto (ex.: 20% usado + 5% → para em 25%). Vazio/0 = sem limite.</span>
+        <span class="muted" style="align-self:end;font-size:11px">Ao iniciar, lê a % já usada do plano no arauto e para quando subir este tanto (ex.: 20% usado + 5% → para em 25%). Vazio/0 = sem limite.</span>
       </div>
     </div>
     <div style="display:flex;gap:8px;margin-top:16px"><button class="ibtn" id="tf-create">${ed?'Salvar alterações':'Criar tarefa'}</button><button class="ibtn ghost" id="tf-cancel">Cancelar</button></div>
@@ -1725,7 +1725,7 @@ async function renderLLM(vv){
       <button class="ibtn" id="llm-new">+ Novo perfil</button></div>
     <div id="llm-failover" class="note" style="margin-top:0;margin-bottom:12px">carregando…</div>
     <div id="llm-list"><div class="muted">carregando…</div></div>
-    <div class="note" style="margin-top:12px">O perfil <b>ativo</b> dirige as missões novas; cada tarefa pode escolher outro. São endpoints no formato OpenAI (o alfred e compatíveis). <b>Testar conexão</b> faz um ping real e curto no endpoint. A chave nunca volta ao navegador — só um indício dos últimos dígitos.</div>`;
+    <div class="note" style="margin-top:12px">O perfil <b>ativo</b> dirige as missões novas; cada tarefa pode escolher outro. São endpoints no formato OpenAI (o arauto e compatíveis). <b>Testar conexão</b> faz um ping real e curto no endpoint. A chave nunca volta ao navegador — só um indício dos últimos dígitos.</div>`;
   $('#llm-new').onclick=()=>openProfileForm(null);
   await loadProfiles();
   loadSettings();
@@ -1811,9 +1811,9 @@ function openProfileForm(p){
   const e=p||{format:'openai',streaming:true,max_tokens:16384}, isEdit=!!p;
   $('#drawer-body').innerHTML=`<h2>${isEdit?'Editar perfil':'Novo perfil de modelo'}</h2>
     <div class="formgrid" style="margin-top:12px">
-      <label>Nome<input id="pf-name" class="inp" value="${esc(e.name||'')}" placeholder="ex.: alfred · sonnet"></label>
+      <label>Nome<input id="pf-name" class="inp" value="${esc(e.name||'')}" placeholder="ex.: arauto · sonnet"></label>
       <label>Formato<select id="pf-format" class="inp">
-        <option value="openai"${(e.format||'openai')==='openai'?' selected':''}>OpenAI-compatível (alfred)</option>
+        <option value="openai"${(e.format||'openai')==='openai'?' selected':''}>OpenAI-compatível (arauto)</option>
         <option value="anthropic"${e.format==='anthropic'?' selected':''} disabled>Anthropic (em breve)</option></select></label>
       <label>Modelo *<input id="pf-model" class="inp mono" value="${esc(e.model||'')}" placeholder="ex.: sonnet, claude-opus-4-8"></label>
       <label>Esforço de raciocínio <span class="muted">(reasoning_effort)</span><select id="pf-effort" class="inp">

@@ -1,7 +1,7 @@
 {
   "_comment": "Copie para cangaceiro.json (ou aponte CANGACEIRO_CONFIG). Chaves no estilo das variáveis de ambiente; variáveis de ambiente têm prioridade sobre este arquivo.",
-  "ALFRED_BASE_URL": "http://127.0.0.1:8765/v1",
-  "ALFRED_TOKEN": "",
+  "ARAUTO_BASE_URL": "http://127.0.0.1:8765/v1",
+  "ARAUTO_TOKEN": "",
   "CANGACEIRO_MODEL": "sonnet",
   "CANGACEIRO_SCOPE": "127.0.0.1",
   "CANGACEIRO_WORKERS": "3",
