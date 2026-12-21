@@ -52,10 +52,14 @@ type Mission struct {
 	Skills      *store.SkillStore
 	Knowledge   *store.KnowledgeStore
 	Experience  *store.ExperienceStore
+	Plugins     *store.PluginStore
 	// Integrations traz vulnerabilidades de código de sistemas externos (aba Integração).
 	Integrations *integ.Hub
 	Briefing     []BriefingFile
 	Usage        *UsageBudget
+	// Restrictions: REGRAS DO OPERADOR (campo "Restrições" da tarefa). Injetadas no
+	// TOPO do system prompt do planner e do worker, com prioridade sobre as táticas.
+	Restrictions string
 
 	intMu   sync.Mutex
 	intSeen map[string]bool
@@ -63,6 +67,7 @@ type Mission struct {
 	planStalls   int
 	noProgress   int
 	chainStall   int
+	objVetoes    int
 	lastAssets   int
 	lastFindings int
 	lastCaps     int
@@ -227,6 +232,11 @@ func (m *Mission) capabilities(role string) string {
 			parts = append(parts, c)
 		}
 	}
+	if m.Plugins != nil {
+		if g := m.Plugins.Guidance(role); g != "" {
+			parts = append(parts, g)
+		}
+	}
 	if m.Skills != nil {
 		if g := m.Skills.Guidance(role); g != "" {
 			parts = append(parts, g)
@@ -302,7 +312,7 @@ func (m *Mission) plannerSystemFull() string {
 	if c := m.capabilities(store.SkillPlanner); c != "" {
 		s += "\n\n" + c
 	}
-	return m.cacheMarker() + s
+	return m.cacheMarker() + m.operatorRules() + s
 }
 
 func (m *Mission) workerSystemFull(goal string) string {
@@ -313,7 +323,24 @@ func (m *Mission) workerSystemFull(goal string) string {
 	if c := m.capabilities(store.SkillWorker); c != "" {
 		s += "\n\n" + c
 	}
-	return m.cacheMarker() + s
+	return m.cacheMarker() + m.operatorRules() + s
+}
+
+// operatorRules devolve as REGRAS DO OPERADOR (campo "Restrições" da tarefa) como um
+// bloco de PRIORIDADE MÁXIMA para o topo do system prompt (logo após o cacheMarker,
+// antes das táticas). Vazio quando não há restrições. É estável na missão (mesmo texto
+// a cada chamada), então não quebra o cache de prompt.
+func (m *Mission) operatorRules() string {
+	r := strings.TrimSpace(m.Restrictions)
+	if r == "" {
+		return ""
+	}
+	if m.zh() {
+		return "== 操作员规则(最高优先级——高于下方一切)==\n" + r + "\n\n以上规则来自操作员,凌驾于下方任何战术/启发式/建议之上;若有冲突,一律服从操作员规则,绝不可为了'更快推进'而违背。\n\n"
+	}
+	return "== REGRAS DO OPERADOR (PRIORIDADE MÁXIMA — obedeça ACIMA de tudo abaixo) ==\n" + r +
+		"\n\nEstas regras vêm do operador e vencem QUALQUER tática, heurística ou sugestão abaixo. " +
+		"Se algo abaixo conflitar com elas, siga as REGRAS DO OPERADOR. Nunca as contrarie para 'avançar mais rápido'.\n\n"
 }
 
 // cacheMarker é um prefixo estável e único por missão, posto no TOPO do system
@@ -609,6 +636,11 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 		plan = newPlan
 		m.printPlan(plan)
 		if complete {
+			if m.objectiveGuardActive() && m.objVetoes < maxObjVetoes {
+				m.objVetoes++
+				m.notef("\033[33m[guard de objetivo] planner tentou ENCERRAR com primitiva confirmada e flag/objetivo ainda NÃO capturado — vetando (%d/%d) e forçando exploração até o objetivo.\033[0m\n", m.objVetoes, maxObjVetoes)
+				continue
+			}
 			m.notef("\033[32m✓ planner declarou a missão concluída.\033[0m\n")
 			if running > 0 {
 				m.notef("\033[90m   (encerrando %d run(s) em andamento…)\033[0m\n", running)
@@ -665,6 +697,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 		newFinding := d > m.lastFindings
 		if roundIsProgress(newFinding, freshThisRound) {
 			m.noProgress = 0
+			m.objVetoes = 0
 		} else {
 			m.noProgress++
 		}
@@ -1025,7 +1058,9 @@ func (m *Mission) plan(ctx context.Context, goal string, prev []Step) ([]Step, [
 			baseUser += "\n\n" + led
 		}
 	}
-	if m.chainStall >= 2 {
+	if m.objectiveGuardActive() {
+		baseUser += "\n\n" + objectiveGuardDirective(m.zh(), goal)
+	} else if m.chainStall >= 2 {
 		baseUser += "\n\n" + chainDirective(m.zh(), goal)
 	}
 	if m.noProgress >= advanceStall {
@@ -1550,6 +1585,34 @@ func advanceDirective(zh bool, rounds int) string {
 		return fmt.Sprintf("⚠⚠ 已连续 %d 轮没有新资产/发现——你在【原地打转】,反复重测事实已经确认或推翻过的东西。现在【停止重测】:把事实已覆盖的假设一律标 done。只提出【尚未尝试过的类别/攻击面】的新假设(例如:用真实令牌打已发现的真实端点做 IDOR/越权、批量赋值、上传→RCE、JWT 伪造/弱密钥、对真实参数做注入)。如果确实没有未尝试的可行假设了,就按完成条件声明 mission_complete,并列出未测项及原因。", rounds)
 	}
 	return fmt.Sprintf("⚠⚠ Você está há %d rodadas SEM ativo/achado novo — está ANDANDO EM CÍRCULOS, re-testando o que os fatos já confirmaram ou refutaram. PARE de re-testar: marque como 'done' TODA hipótese que os fatos já cobrem. Só proponha hipóteses de CLASSE/superfície AINDA NÃO TENTADA — por exemplo: usar o token REAL nos endpoints REAIS já descobertos (IDOR/BOLA, mass assignment), upload→RCE, forja/segredo fraco de JWT, injeção nos parâmetros reais. Não reproponha nada que o sistema já marcou como validado 2×. Se de fato não resta nenhuma hipótese viável inédita, declare mission_complete pelas regras de conclusão, listando o que ficou sem testar e por quê.", rounds)
+}
+
+// maxObjVetoes limita quantas vezes o GUARD DE OBJETIVO pode vetar um mission_complete
+// prematuro na mesma sequência de travamento (reabastece a cada progresso real).
+const maxObjVetoes = 3
+
+// objectiveGuardActive: há primitiva de ATAQUE confirmada (capacidade/achado, via
+// capsCount) e a rodada anterior NÃO trouxe achado/capacidade nova (chainStall>=1) —
+// ou seja, o agente provou uma primitiva e está girando em torno dela sem fechar no
+// objetivo (a flag). É o sinal que arma a diretriz de objetivo e o veto ao
+// mission_complete prematuro.
+func (m *Mission) objectiveGuardActive() bool {
+	return m.capsCount() > 0 && m.chainStall >= 1
+}
+
+// objectiveGuardDirective: diretriz FORTE que obriga o planejador a dedicar a próxima
+// hipótese (1 worker) à exploração-até-o-objetivo da primitiva já confirmada, com um
+// checklist de caminhos de flag por SO. Mais imperativa que o chainDirective.
+func objectiveGuardDirective(zh bool, goal string) string {
+	if zh {
+		return "⚠⚠ 目标守卫:你已经确认了攻击原语(见\"已确认的攻击能力\"),但 flag/目标【尚未拿到】。停止开新面、停止重测已证实的东西。ready 里的【第一条】必须是用该原语【直取目标】,并【专派 1 个 worker】打到拿下 flag 或证明此路不通为止——别用侦察填满其它空位。若该原语能【读文件】(LFI/RFI/XXE/路径穿越/SSRF file:///能读文件的 RCE),立刻优先试 flag 路径:Linux:/flag、/flag.txt、/root/root.txt、/root/flag.txt、/home/*/user.txt、/home/*/flag.txt、网站根目录、/proc/self/cwd/flag.txt、环境变量;Windows:C:\\inetpub\\wwwroot\\flag.txt、C:\\Users\\*\\Desktop\\{user,root,flag}.txt、C:\\flag.txt。若 flag/目标【已拿到】,就声明 mission_complete 并附证据。目标:" + goal
+	}
+	return "⚠⚠ GUARD DE OBJETIVO: você JÁ confirmou uma primitiva de ATAQUE (veja \"CAPACIDADES CONFIRMADAS\") e a flag/objetivo AINDA NÃO foi capturada. PARE de abrir superfície nova e de re-testar o que já provou. A PRIMEIRA hipótese em 'ready' DEVE ser a EXPLORAÇÃO-ATÉ-O-OBJETIVO dessa primitiva, com 1 worker DEDICADO a ela até capturar a flag ou PROVAR beco sem saída — não encha as outras vagas com recon.\n" +
+		"Se a primitiva dá LEITURA DE ARQUIVO (LFI/RFI/XXE/path traversal/SSRF file:// / RCE que lê arquivo), tente IMEDIATAMENTE os caminhos de flag ANTES de qualquer outra coisa:\n" +
+		"  · Linux: /flag, /flag.txt, /root/root.txt, /root/flag.txt, /home/*/user.txt, /home/*/flag.txt, raiz do webroot (ex.: /var/www/html/flag.txt), /proc/self/cwd/flag.txt, variáveis de ambiente.\n" +
+		"  · Windows: C:\\inetpub\\wwwroot\\flag.txt, C:\\Users\\*\\Desktop\\{user,root,flag}.txt, C:\\flag.txt, %USERPROFILE%.\n" +
+		"  · RCE/execução de comando: rode o comando que lê a flag (type/cat); se precisar, liste o diretório antes.\n" +
+		"Se a flag/objetivo JÁ foi capturada, declare mission_complete citando a evidência. Objetivo: " + goal
 }
 
 // --- Maturidade da missão: gradua o ESTILO das hipóteses do planejador ---

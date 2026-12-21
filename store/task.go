@@ -34,6 +34,7 @@ type Task struct {
 	Category        string       `json:"category,omitempty"`
 	Goal            string       `json:"goal"`
 	Description     string       `json:"description,omitempty"`
+	Restrictions    string       `json:"restrictions,omitempty"`
 	Scope           []string     `json:"scope,omitempty"`
 	OutScope        []string     `json:"out_scope,omitempty"`
 	Briefing        []Attachment `json:"briefing,omitempty"`

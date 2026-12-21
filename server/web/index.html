@@ -464,7 +464,7 @@ const S={
   plan:[], rawlines:[], findings:[], assets:[], facts:[], traffic:[],
   intel:{sources:[],items:[],busy:false},
   proxies:[], vpns:[], programs:[], proxyActive:'', vpnActive:'',
-  tasks:[], profiles:[], skills:[], knowledge:[], experience:[], inConns:[], inCatalog:[], inLookup:null, inWarn:[], tasksPending:0, curTaskId:'', curTaskGoal:'', noteDraft:'',
+  tasks:[], profiles:[], skills:[], knowledge:[], experience:[], plugins:[], inConns:[], inCatalog:[], inLookup:null, inWarn:[], tasksPending:0, curTaskId:'', curTaskGoal:'', noteDraft:'',
   nav:'tasks', openTaskId:'', openTask:null, streamTaskId:'', archive:{},
   channels:{}, activeCh:'geral', runSeq:0, tagRun:{}, curRun:null, phase:'idle', curPlanRound:null, gateOpenId:'', gateEdited:false, gateEditedFor:'',
 };
@@ -522,6 +522,7 @@ function renderSidebar(){
   const items=[
     {nav:'tasks',ic:'🗂️',label:'Tarefas',cnt:(S.tasksPending>0?S.tasksPending:null)},
     {nav:'arsenal',ic:'🧰',label:'Arsenal',cnt:null},
+    {nav:'plugins',ic:'🪛',label:'Plugins',cnt:null},
     {nav:'proxy',ic:'🛰️',label:'Proxy',cnt:null},
     {nav:'vpn',ic:'🔒',label:'VPN',cnt:null},
     {nav:'llm',ic:'🧬',label:'LLM',cnt:null},
@@ -556,6 +557,7 @@ function route(){
   if(S.nav==='proxy'){ c.innerHTML='<div class="view" id="vv"></div>'; renderProxy($('#vv')); return; }
   if(S.nav==='vpn'){ c.innerHTML='<div class="view" id="vv"></div>'; renderVPN($('#vv')); return; }
   if(S.nav==='arsenal'){ c.innerHTML='<div class="view" id="vv"></div>'; renderArsenal($('#vv')); return; }
+  if(S.nav==='plugins'){ c.innerHTML='<div class="view" id="vv"></div>'; renderPlugins($('#vv')); return; }
   if(S.nav==='task'&&S.openTaskId){ renderTaskDetail(); return; }
   S.nav='tasks';
   c.innerHTML='<div class="view" id="vv"></div>'; renderTasks($('#vv'));
@@ -687,6 +689,7 @@ function parseHash(){
   else if(h==='#/proxy'){ S.nav='proxy'; S.openTaskId=''; }
   else if(h==='#/vpn'){ S.nav='vpn'; S.openTaskId=''; }
   else if(h==='#/arsenal'){ S.nav='arsenal'; S.openTaskId=''; }
+  else if(h==='#/plugins'){ S.nav='plugins'; S.openTaskId=''; }
   else { S.nav='tasks'; S.openTaskId=''; }
 }
 function taskQ(sep){ return S.openTaskId?((sep||'?')+'task='+encodeURIComponent(S.openTaskId)):''; }
@@ -1626,6 +1629,7 @@ async function openTaskForm(task){
       <label>Descrição <span class="muted">(opcional)</span><textarea id="tf-desc" class="inp" style="height:56px;padding:8px 10px" placeholder="contexto adicional para o planejador">${esc(task.description||'')}</textarea></label>
       <label>Escopo autorizado *<input id="tf-scope" class="inp mono" value="${esc(scopeVal)}" placeholder="ex.: 192.168.56.27, 10.0.0.0/24"></label>
       <label>Fora de escopo <span class="muted">(exclusões — vencem o escopo)</span><input id="tf-outscope" class="inp mono" value="${esc(outVal)}" placeholder="ex.: 192.168.56.1, api-interna.lab (nunca tocar)"></label>
+      <label>Restrições <span class="muted">(regras do operador — prioridade máxima no prompt)</span><textarea id="tf-restrict" class="inp" style="height:72px;padding:8px 10px" placeholder="Regras inegociáveis p/ a missão. Ex.: foco único em capturar as 2 flags (user+root); nada de exploit destrutivo/DoS; ao confirmar LFI/RCE, leia a flag ANTES de abrir nova superfície; não saia do escopo.">${esc(task.restrictions||'')}</textarea></label>
       <label>Material auxiliar <span class="muted">(.json — ex.: rotas já mapeadas; a missão lê em ./briefing/)</span><input id="tf-brief-file" class="inp" type="file" accept=".json,application/json" multiple style="padding:6px 10px"></label>
       <div id="tf-brief-list" class="muted" style="font-size:11px;margin-top:-6px"></div>
       <div class="formrow">
@@ -1697,6 +1701,7 @@ async function createTask(editId){
   if(!scope){msg.textContent='informe o escopo autorizado';return;}
   const body={goal, name:$('#tf-name').value.trim(), category:$('#tf-cat').value.trim(),
     description:$('#tf-desc').value.trim(), profile_id:$('#tf-prof').value,
+    restrictions:($('#tf-restrict')?$('#tf-restrict').value.trim():''),
     scope:scope.split(',').map(x=>x.trim()).filter(Boolean),
     out_scope:($('#tf-outscope')?$('#tf-outscope').value:'').split(',').map(x=>x.trim()).filter(Boolean),
     briefing:(S.tfBriefing||[]).map(a=>({name:a.name,content:a.content})),
@@ -1979,6 +1984,120 @@ async function saveSkill(id){
     const j=await r.json().catch(()=>({}));
     if(!r.ok){msg.textContent='erro: '+(j.error||r.status);return;}
     closeDrawer(); await loadSkills();
+  }catch(e){msg.textContent='erro: '+e.message;}
+}
+
+// ===== Plugins (arsenal externo: ferramentas de terceiros + fontes) =====
+const PLUGIN_CATS={recon:'Recon / superfície',ad:'Active Directory',secrets:'Segredos',cloud:'Nuvem',sca:'SCA / dependências / containers',deserial:'Desserialização',api:'API / parâmetros',pivot:'Pivot / túnel',c2:'C2 / pós-exploração',crack:'Quebra de senha',exploit:'Exploração',knowledge:'Conhecimento (ingestão)',intel:'Inteligência (fontes)',mobile:'Mobile',outros:'Outros'};
+const PLUGIN_CAT_ORDER=['recon','ad','secrets','cloud','sca','deserial','api','pivot','c2','crack','exploit','knowledge','intel','mobile','outros'];
+const PLUGIN_SCOPES={worker:'worker (executa)',planner:'planejador',both:'ambos'};
+function plSafetyBadge(s){const m={recon:['#22c55e','recon'],'ativo':['#eab308','ativo'],'ofensivo-lab':['#ef4444','ofensivo · lab']}[s||''];if(!m)return '';return `<span class="badge" style="background:${m[0]}22;color:${m[0]};border-color:${m[0]}55">${m[1]}</span>`;}
+async function renderPlugins(vv){
+  vv.innerHTML=`<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+      <h3 style="margin:0;font-size:15px">Plugins</h3>
+      <span class="muted" id="pl-sub"></span><span style="flex:1"></span>
+      <input class="inp" id="pl-q" placeholder="filtrar…" style="max-width:200px">
+      <label class="muted" style="font-size:12px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="pl-onlyon"> só habilitados</label>
+      <button class="ibtn" id="pl-new">+ Acoplar ferramenta</button></div>
+    <div id="pl-list"><div class="muted">carregando…</div></div>
+    <div class="note" style="margin-top:12px">Plugins são ferramentas <b>externas</b> (projetos de terceiros que o agente roda no host via <span class="mono">bash</span>, sempre dentro do <b>escopo</b> e pelo proxy) ou <b>fontes</b> de conhecimento/inteligência. Quando <b>habilitado</b>, o plugin entra na seção “ARSENAL EXTERNO” do prompt da tarefa, no <b>escopo</b> escolhido. Cada card traz o link do <b>GitHub</b> para acompanhar o projeto. O que é ofensivo/pós-exploração vem <b>desligado</b> por padrão — ligue só em laboratório selado ou com autorização explícita.</div>`;
+  $('#pl-new').onclick=()=>openPluginForm(null);
+  $('#pl-q').oninput=renderPluginsList;
+  $('#pl-onlyon').onchange=renderPluginsList;
+  await loadPlugins();
+}
+async function loadPlugins(){
+  try{ const d=await api('/api/plugins'); S.plugins=d.plugins||[];
+    const sub=$('#pl-sub'); if(sub)sub.textContent=`${S.plugins.length} ferramenta(s) · ${S.plugins.filter(p=>p.enabled).length} habilitada(s)`;
+    renderPluginsList();
+  }catch(e){ const l=$('#pl-list'); if(l)l.innerHTML='<div class="muted">erro ao carregar plugins</div>'; }
+}
+function renderPluginsList(){
+  const el=$('#pl-list'); if(!el)return;
+  const q=(($('#pl-q')||{}).value||'').trim().toLowerCase();
+  const onlyOn=(($('#pl-onlyon')||{}).checked)||false;
+  let items=S.plugins.slice();
+  if(onlyOn)items=items.filter(p=>p.enabled);
+  if(q)items=items.filter(p=>((p.name||'')+' '+(p.description||'')+' '+(p.category||'')+' '+((p.tags||[]).join(' '))+' '+(p.language||'')).toLowerCase().includes(q));
+  if(!items.length){ el.innerHTML=emptyHtml('🪛',(q||onlyOn)?'Nenhuma ferramenta com esse filtro.':'Nenhum plugin. Acople um em “+ Acoplar ferramenta”.'); return; }
+  const by={}; items.forEach(p=>{const c=p.category||'outros';(by[c]=by[c]||[]).push(p);});
+  const cats=Object.keys(by).sort((a,b)=>{const ia=PLUGIN_CAT_ORDER.indexOf(a),ib=PLUGIN_CAT_ORDER.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib);});
+  el.innerHTML=cats.map(c=>`<div style="margin-bottom:14px"><div style="display:flex;align-items:center;gap:8px;margin:2px 0 8px"><span style="font-weight:600;font-size:12px">${esc(PLUGIN_CATS[c]||c)}</span><span class="muted" style="font-size:11px">${by[c].length}</span><span style="flex:1;height:1px;background:var(--border,#1e293b)"></span></div><div class="grid cards">${by[c].map(pluginCard).join('')}</div></div>`).join('');
+  $$('[data-ptog]',el).forEach(b=>b.onclick=()=>{const p=S.plugins.find(x=>x.id===b.dataset.ptog);pluginToggle(b.dataset.ptog,!(p&&p.enabled));});
+  $$('[data-pedit]',el).forEach(b=>b.onclick=()=>openPluginForm(S.plugins.find(x=>x.id===b.dataset.pedit)));
+  $$('[data-pdel]',el).forEach(b=>b.onclick=()=>{const p=S.plugins.find(x=>x.id===b.dataset.pdel);showConfirm('Excluir a ferramenta “'+esc(p?p.name:'')+'”?',()=>pluginDelete(b.dataset.pdel),{danger:true,yesLabel:'Excluir'});});
+}
+function pluginCard(p){
+  const langLic=[p.language,p.license].filter(Boolean).map(esc).join(' · ');
+  const okRepo=/^https?:\/\//i.test(p.repo||'');
+  return `<div class="card">
+    <div style="display:flex;align-items:center;gap:8px"><h3 style="margin:0;flex:1" class="mono">${esc(p.name)}</h3>${p.enabled?'<span class="badge sev-info">habilitado</span>':'<span class="badge">inativo</span>'}</div>
+    <div class="muted" style="font-size:12px;margin:4px 0">${esc(p.description||'')}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${langLic?`<span class="badge">${langLic}</span>`:''}${plSafetyBadge(p.safety)}${p.builtin?'':'<span class="badge" style="background:#8b5cf622;color:#a78bfa;border-color:#8b5cf655">acoplado</span>'}</div>
+    ${p.repo?`<div class="kv"><span class="k">github</span>${okRepo?`<a href="${esc(p.repo)}" target="_blank" rel="noopener noreferrer" class="mono" style="font-size:12px;word-break:break-all">${esc(p.repo.replace(/^https?:\/\//,''))}</a>`:`<span class="mono" style="font-size:12px;word-break:break-all">${esc(p.repo)}</span>`}</div>`:''}
+    ${p.install?`<div class="kv" style="margin-top:6px"><span class="k">instalar</span></div><pre class="mono" style="white-space:pre-wrap;font-size:11px;background:var(--panel2,#0e1526);padding:6px 8px;border-radius:8px;margin:4px 0">${esc(p.install)}</pre>`:''}
+    ${p.invoke?`<div class="kv"><span class="k">uso</span></div><pre class="mono" style="white-space:pre-wrap;font-size:11px;background:var(--panel2,#0e1526);padding:6px 8px;border-radius:8px;margin:4px 0">${esc(p.invoke)}</pre>`:''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+      <button class="pill btn${p.enabled?'':' primary'}" data-ptog="${esc(p.id)}">${p.enabled?'desabilitar':'habilitar'}</button>
+      <button class="pill btn" data-pedit="${esc(p.id)}">editar</button>
+      ${p.builtin?'':`<button class="pill btn" data-pdel="${esc(p.id)}">excluir</button>`}
+    </div></div>`;
+}
+async function pluginToggle(id,enabled){
+  try{ const r=await fetch('/api/plugins/toggle',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,enabled})});
+    if(!r.ok){const j=await r.json().catch(()=>({}));showAlert('erro: '+(j.error||r.status));}
+  }catch(e){showAlert('erro: '+e.message);}
+  loadPlugins();
+}
+async function pluginDelete(id){
+  try{ const r=await fetch('/api/plugins/delete',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+    if(!r.ok){const j=await r.json().catch(()=>({}));showAlert('erro: '+(j.error||r.status));}
+  }catch(e){showAlert('erro: '+e.message);}
+  loadPlugins();
+}
+function openPluginForm(p){
+  const e=p||{scope:'worker',category:'recon',safety:'ativo'}, isEdit=!!p;
+  const catOpt=PLUGIN_CAT_ORDER.map(k=>`<option value="${k}"${(e.category||'recon')===k?' selected':''}>${esc(PLUGIN_CATS[k])}</option>`).join('');
+  const scOpt=(v)=>`<option value="${v}"${(e.scope||'worker')===v?' selected':''}>${esc(PLUGIN_SCOPES[v])}</option>`;
+  const safOpt=(v,l)=>`<option value="${v}"${(e.safety||'')===v?' selected':''}>${l}</option>`;
+  $('#drawer-body').innerHTML=`<h2>${isEdit?'Editar ferramenta':'Acoplar ferramenta'}</h2>
+    <div class="formgrid" style="margin-top:12px">
+      <label>Nome<input id="pl-name" class="inp mono" value="${esc(e.name||'')}" placeholder="ex.: subfinder"></label>
+      <label>Descrição <span class="muted">(o que faz, 1 frase)</span><input id="pl-desc" class="inp" value="${esc(e.description||'')}" placeholder="ex.: enumeração passiva de subdomínios"></label>
+      <label>Repositório (GitHub)<input id="pl-repo" class="inp mono" value="${esc(e.repo||'')}" placeholder="https://github.com/org/projeto"></label>
+      <div class="formrow">
+        <label>Categoria<select id="pl-cat" class="inp">${catOpt}</select></label>
+        <label>Escopo (em qual agente injeta)<select id="pl-scope" class="inp">${scOpt('worker')}${scOpt('planner')}${scOpt('both')}</select></label>
+      </div>
+      <div class="formrow">
+        <label>Linguagem<input id="pl-lang" class="inp" value="${esc(e.language||'')}" placeholder="Go, Python, …"></label>
+        <label>Licença<input id="pl-lic" class="inp" value="${esc(e.license||'')}" placeholder="MIT, …"></label>
+        <label>Risco<select id="pl-saf" class="inp">${safOpt('recon','recon')}${safOpt('ativo','ativo')}${safOpt('ofensivo-lab','ofensivo · lab')}</select></label>
+      </div>
+      <label>Como instalar no host<textarea id="pl-install" class="inp mono" rows="2" style="resize:vertical" placeholder="go install … / git clone … / apt install …">${esc(e.install||'')}</textarea></label>
+      <label>Como o agente usa <span class="muted">(exemplo de comando)</span><textarea id="pl-invoke" class="inp mono" rows="2" style="resize:vertical" placeholder="ex.: subfinder -d alvo.com -silent">${esc(e.invoke||'')}</textarea></label>
+      <label>Tags <span class="muted">(separadas por vírgula)</span><input id="pl-tags" class="inp" value="${esc((e.tags||[]).join(', '))}" placeholder="recon, subdomain"></label>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
+      <button class="ibtn" id="pl-save">${isEdit?'Salvar alterações':'Acoplar'}</button>
+      <button class="ibtn ghost" id="pl-cancel">Cancelar</button></div>
+    <div id="pl-msg" class="bad" style="margin-top:8px;font-size:12px"></div>`;
+  $('#pl-cancel').onclick=closeDrawer; $('#pl-save').onclick=()=>savePlugin(isEdit?e.id:null);
+  openDrawer();
+}
+async function savePlugin(id){
+  const msg=$('#pl-msg');
+  const tags=($('#pl-tags').value||'').split(',').map(s=>s.trim()).filter(Boolean);
+  const body={ name:$('#pl-name').value.trim(), description:$('#pl-desc').value.trim(), repo:$('#pl-repo').value.trim(),
+    category:$('#pl-cat').value, scope:$('#pl-scope').value, language:$('#pl-lang').value.trim(), license:$('#pl-lic').value.trim(),
+    safety:$('#pl-saf').value, install:$('#pl-install').value, invoke:$('#pl-invoke').value, tags };
+  if(!body.name){msg.textContent='informe o nome da ferramenta';return;}
+  if(id)body.id=id;
+  try{
+    const r=await fetch(id?'/api/plugins/update':'/api/plugins',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){msg.textContent='erro: '+(j.error||r.status);return;}
+    closeDrawer(); await loadPlugins();
   }catch(e){msg.textContent='erro: '+e.message;}
 }
 

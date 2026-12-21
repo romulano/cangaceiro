@@ -31,7 +31,7 @@ você (terminal/UI) ──▶ agente (laço ReAct) ──POST /v1/chat/completio
 - **guard/** — portão: allow / ask / deny + reforço de **escopo** antes de cada ferramenta.
 - **scope/** — decide se um host está no escopo (IP/CIDR/domínio) e trava o host do gateway de LLM.
 - **proxy/** — proxy MITM de gravação (`:8788`) com CA própria em `data-tasks/ca.crt`.
-- **store/** — persistência em arquivo JSONL: tráfego, fatos, ativos, achados, tarefas, perfis.
+- **store/** — persistência em arquivo JSONL: tráfego, fatos, ativos, achados, tarefas, perfis, plugins (arsenal externo).
 - **intel/** — base de inteligência de CVE/exploit alimentada por fontes RSS/Atom/JSON.
 - **netctl/** — saída de rede por proxy/VPN (falha fechado).
 - **server/** — API REST + SSE + UI web embutida (`go:embed`), com auth por token.
@@ -56,7 +56,7 @@ Prioridade de configuração: variável de ambiente > `cangaceiro.json` (ou `CAN
 `GET /api/status`, `POST /api/mission {goal,scope}`, `POST /api/mission/cancel`,
 `GET /api/events` (SSE), `GET /api/findings|facts|assets|traffic`,
 `GET /api/report?format=md|html`, `/api/tasks*`, `/api/llm/profiles*`,
-`/api/proxies*`, `/api/vpns*`, `/api/intel/*`, `/api/programs`.
+`/api/proxies*`, `/api/vpns*`, `/api/intel/*`, `/api/programs`, `/api/plugins*`.
 
 ## Compilar e testar (sem Go instalado, via Docker)
 
