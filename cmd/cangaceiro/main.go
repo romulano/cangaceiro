@@ -213,6 +213,13 @@ func main() {
 	}
 	seedPlaywrightSkill(skillStore)
 
+	pluginStore, err := store.OpenPlugins(filepath.Join(*dataDir, "plugins.jsonl"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "não abri os plugins:", err)
+		os.Exit(1)
+	}
+	pluginStore.SeedCatalog()
+
 	db, err := store.OpenDB(filepath.Join(*dataDir, "cangaceiro.db"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "não abri o banco SQLite:", err)
@@ -396,7 +403,7 @@ func main() {
 		runServer(*addr, proxyURL, token, &scopeDesc, *autoApprove, &serverDeps{
 			client: client, reg: reg, g: g, st: st, hub: hub, intel: intelStore,
 			tasks: taskStore, profiles: profileStore, settings: settingsStore,
-			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, experience: experienceStore, integrations: integrationHub, experienceTool: experienceTool, forge: forgeTool, progsDir: absProgs,
+			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, experience: experienceStore, plugins: pluginStore, integrations: integrationHub, experienceTool: experienceTool, forge: forgeTool, progsDir: absProgs,
 			baseURL: *baseURL, maxSteps: *maxSteps, workers: *workers, rounds: *rounds,
 			intelEvery: parseDurDefault(*intelEvery, 6*time.Hour),
 			h1Every:    parseDurDefault(*h1Every, 24*time.Hour),
@@ -497,7 +504,7 @@ func main() {
 			mission := &agent.Mission{
 				LLM: client, Tools: reg, Guard: g, Store: st,
 				ScopeDesc: scopeDesc, Out: os.Stdout, MaxRounds: *rounds, WorkerSteps: *maxSteps, Workers: *workers,
-				Skills: skillStore, Knowledge: knowledgeStore,
+				Skills: skillStore, Knowledge: knowledgeStore, Plugins: pluginStore,
 			}
 			if err := mission.Run(ctx, goal); err != nil {
 				if ctx.Err() != nil {
@@ -603,6 +610,7 @@ type serverDeps struct {
 	skills         *store.SkillStore
 	knowledge      *store.KnowledgeStore
 	experience     *store.ExperienceStore
+	plugins        *store.PluginStore
 	integrations   *integ.Hub
 	experienceTool *tool.Experience
 	forge          *tool.Forge
@@ -662,7 +670,7 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 	srv := &server.Server{
 		Store: d.st, Hub: d.hub, Token: token, Intel: d.intel, Notes: noteBox,
 		Tasks: d.tasks, Profiles: d.profiles, Client: d.client, Settings: d.settings,
-		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Experience: d.experience, Integrations: d.integrations, ProgsDir: d.progsDir,
+		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Experience: d.experience, Plugins: d.plugins, Integrations: d.integrations, ProgsDir: d.progsDir,
 		Scope: getScope,
 		Mod: &server.Modifier{
 			ProjectDir: d.modDir, DataDir: d.dataDir, ExePath: selfExePath(),
@@ -806,8 +814,10 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 				Skills:       d.skills,
 				Knowledge:    d.knowledge,
 				Experience:   d.experience,
+				Plugins:      d.plugins,
 				Integrations: d.integrations,
 				Briefing:     briefing,
+				Restrictions: t.Restrictions,
 			}
 			if t.UsageLimitPct > 0 {
 				m.Usage = usageBudgetForTask(d.tasks, t, profile, d.client)

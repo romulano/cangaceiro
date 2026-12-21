@@ -42,6 +42,7 @@ type Server struct {
 	Skills       *store.SkillStore
 	Knowledge    *store.KnowledgeStore
 	Experience   *store.ExperienceStore
+	Plugins      *store.PluginStore
 	Integrations *integ.Hub
 	Settings     *store.SettingsStore
 	ProgsDir     string
@@ -118,6 +119,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/experience/delete", s.handleExperienceDelete)
 	mux.HandleFunc("/api/experience/purge", s.handleExperiencePurge)
 	mux.HandleFunc("/api/programs", s.handlePrograms)
+	mux.HandleFunc("/api/plugins", s.handlePlugins)
+	mux.HandleFunc("/api/plugins/update", s.handlePluginUpdate)
+	mux.HandleFunc("/api/plugins/toggle", s.handlePluginToggle)
+	mux.HandleFunc("/api/plugins/delete", s.handlePluginDelete)
 	mux.HandleFunc("/api/integrations", s.handleIntegrations)
 	mux.HandleFunc("/api/integrations/connect", s.handleIntegrationConnect)
 	mux.HandleFunc("/api/integrations/test", s.handleIntegrationTest)
@@ -896,6 +901,7 @@ type taskReq struct {
 	SkipRewrite     bool               `json:"skip_rewrite"`
 	UsageLimitPct   float64            `json:"usage_limit_pct"`
 	UsageCheckEvery int                `json:"usage_check_every"`
+	Restrictions    string             `json:"restrictions"`
 }
 
 func (r taskReq) usageErr() string {
@@ -1039,6 +1045,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 			Rounds: req.Rounds, MaxSteps: req.MaxSteps, MaxSeconds: req.MaxSeconds, Workers: req.Workers,
 			AutoScopeVhosts: req.AutoScopeVhosts, SkipRewrite: req.SkipRewrite,
 			UsageLimitPct: req.UsageLimitPct, UsageCheckEvery: req.UsageCheckEvery,
+			Restrictions: strings.TrimSpace(req.Restrictions),
 		})
 		go s.proposeRewrite(t)
 		writeJSON(w, 201, t)
@@ -1314,6 +1321,7 @@ func (s *Server) handleTaskUpdate(w http.ResponseWriter, r *http.Request) {
 		t.SkipRewrite = req.SkipRewrite
 		t.UsageLimitPct = req.UsageLimitPct
 		t.UsageCheckEvery = req.UsageCheckEvery
+		t.Restrictions = strings.TrimSpace(req.Restrictions)
 	})
 	t2, _ := s.Tasks.Get(req.ID)
 	writeJSON(w, 200, t2)

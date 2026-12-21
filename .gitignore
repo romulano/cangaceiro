@@ -35,6 +35,10 @@ avaliacao/
 programas/seclists/
 server.log
 solve-back/
+loot/
+briefings/
+internal_tags.txt
+scripts/cryo-*.sh
 .modificador-build.novo
 
 #pastas (ctf, ambiente de testes)
