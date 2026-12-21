@@ -603,9 +603,18 @@ func ConnectTargets(tool, preview string) []string {
 		cmd := preview
 		var a struct {
 			Command string `json:"command"`
+			Input   string `json:"input"`
+			Args    string `json:"args"`
 		}
-		if json.Unmarshal([]byte(preview), &a) == nil && strings.TrimSpace(a.Command) != "" {
-			cmd = a.Command
+		if json.Unmarshal([]byte(preview), &a) == nil {
+			switch {
+			case strings.TrimSpace(a.Command) != "":
+				cmd = a.Command
+			case strings.TrimSpace(a.Input) != "":
+				cmd = a.Input
+			case strings.TrimSpace(a.Args) != "":
+				cmd = a.Args
+			}
 		}
 		return Extract(dropDataOnlyForLists(stripPayloadValues(cmd)))
 	}

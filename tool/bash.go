@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
+
+	"cangaceiro/sandbox"
 )
 
 type Bash struct {
@@ -15,6 +17,9 @@ type Bash struct {
 	Env        []string
 	MaxOutput  int
 	MaxTimeout time.Duration
+	// Sandbox: se != nil, o comando roda num container descartável em vez do
+	// host (Tier de isolamento opcional). nil = executa no host como antes.
+	Sandbox *sandbox.Runner
 }
 
 type bashArgs struct {
@@ -61,19 +66,24 @@ func (b *Bash) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(cctx, "bash", "-c", a.Command)
-	cmd.Dir = b.WorkDir
-	cmd.Env = append(os.Environ(), b.Env...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	var out []byte
+	var runErr error
+	if b.Sandbox != nil {
+		out, runErr = b.Sandbox.Run(cctx, a.Command)
+	} else {
+		cmd := exec.CommandContext(cctx, "bash", "-c", a.Command)
+		cmd.Dir = b.WorkDir
+		cmd.Env = append(os.Environ(), b.Env...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process != nil {
+				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+			return nil
 		}
-		return nil
+		cmd.WaitDelay = 5 * time.Second
+		out, runErr = cmd.CombinedOutput()
 	}
-	cmd.WaitDelay = 5 * time.Second
-
-	out, runErr := cmd.CombinedOutput()
 	text := string(out)
 
 	max := b.MaxOutput

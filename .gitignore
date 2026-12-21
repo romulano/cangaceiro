@@ -43,4 +43,7 @@ scripts/cryo-*.sh
 
 #pastas (ctf, ambiente de testes)
 ctf-labs/*
-ambientes/*
+ambientes/*.devcache/
+
+# cache de build de desenvolvimento (docker go)
+.devcache/

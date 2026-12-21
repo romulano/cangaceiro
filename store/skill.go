@@ -126,6 +126,13 @@ func normScope(s string) string {
 	}
 }
 
+// HasName diz se já existe uma skill com esse nome (para seed idempotente).
+func (ss *SkillStore) HasName(name string) bool {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	return ss.nameTaken(SanitizeSkillName(name), "")
+}
+
 func (ss *SkillStore) nameTaken(name, exceptID string) bool {
 	for _, s := range ss.items {
 		if s.Name == name && s.ID != exceptID {

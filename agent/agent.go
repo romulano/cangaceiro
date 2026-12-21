@@ -9,6 +9,7 @@ import (
 
 	"cangaceiro/guard"
 	"cangaceiro/llm"
+	"cangaceiro/shield"
 	"cangaceiro/tool"
 )
 
@@ -20,6 +21,9 @@ type Agent struct {
 	MaxSteps int
 	Out      io.Writer
 	Tag      string
+	// Shield embrulha e higieniza a saída influenciável pelo alvo antes de
+	// ela virar mensagem para o LLM (anti prompt-injection). nil = desligado.
+	Shield *shield.Shield
 
 	history     []llm.Message
 	badToolJSON int
@@ -175,8 +179,18 @@ func (a *Agent) runToolCall(ctx context.Context, tc llm.ToolCall) string {
 		a.detail(name, preview, "erro: "+err.Error(), false)
 		return "erro ao executar a ferramenta: " + err.Error()
 	}
-	a.notef("  ✓ %s\n", truncate(collapse(out), 300))
+	// O registro forense (detail) e o proxy guardam o texto CRU do alvo. Só o
+	// que o LLM vê passa pelo escudo anti-injeção.
 	a.detail(name, preview, out, true)
+	if a.Shield != nil && a.Shield.Untrusted(name) {
+		shielded, nhits := a.Shield.Apply(name, out)
+		if nhits > 0 {
+			a.notef("  🛡 escudo: %d trecho(s) de possível prompt-injection em %s (modo %s)\n", nhits, name, a.Shield.Mode())
+		}
+		a.notef("  ✓ %s\n", truncate(collapse(shielded), 300))
+		return shielded
+	}
+	a.notef("  ✓ %s\n", truncate(collapse(out), 300))
 	return out
 }
 

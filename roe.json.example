@@ -1,0 +1,18 @@
+{
+  "windows": [
+    { "days": ["mon", "tue", "wed", "thu", "fri"], "start": "09:00", "end": "18:00", "tz": "America/Sao_Paulo" }
+  ],
+  "rate_global_per_min": 300,
+  "rate_per_host_per_min": 120,
+  "exclude_paths": [
+    "/admin/delete",
+    "/logout",
+    "/api/*/purge"
+  ],
+  "exclude_params": [
+    "csrf_token",
+    "__RequestVerificationToken"
+  ],
+  "data_handling": "Não exfiltrar PII real; mascarar segredos nas evidências; manter dados só na base da tarefa.",
+  "abort_condition": "Parar imediatamente e avisar o operador se houver indício de impacto em produção, indisponibilidade ou dado de terceiros fora do escopo."
+}
