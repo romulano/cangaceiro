@@ -9,6 +9,7 @@ data/
 data-*/
 .env
 cangaceiro.json
+/ambientes/*
 
 # binários compilados das ferramentas do arsenal (arquivos sem extensão)
 programas/**/*
@@ -43,4 +44,7 @@ scripts/cryo-*.sh
 
 #pastas (ctf, ambiente de testes)
 ctf-labs/*
-ambientes/*
+ambientes/*.devcache/
+
+# cache de build de desenvolvimento (docker go)
+.devcache/

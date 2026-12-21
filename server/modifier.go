@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"cangaceiro/broker"
 	"cangaceiro/llm"
 	"cangaceiro/store"
 )
@@ -38,6 +39,9 @@ type Modifier struct {
 	ExePath    string
 	Profiles   *store.ProfileStore
 	Fallback   *llm.Client
+	// Broker: portão de política + auditoria para compilar, trocar o binário e
+	// reiniciar. nil = sem portão (comportamento legado).
+	Broker *broker.Broker
 
 	mu       sync.Mutex
 	loaded   bool
@@ -303,6 +307,12 @@ func (s *Server) handleModRestart(w http.ResponseWriter, r *http.Request) {
 	if fi, err := os.Stat(m.ExePath); err != nil || fi.IsDir() {
 		writeJSON(w, 500, map[string]string{"error": "binário não encontrado: " + m.ExePath})
 		return
+	}
+	if m.Broker != nil {
+		if err := m.Broker.AllowRestart(m.ExePath); err != nil {
+			writeJSON(w, 403, map[string]string{"error": err.Error()})
+			return
+		}
 	}
 	writeJSON(w, 202, map[string]string{"status": "reiniciando"})
 	if f, ok := w.(http.Flusher); ok {
@@ -874,6 +884,11 @@ func (m *Modifier) runGo(ctx context.Context, timeout time.Duration, script stri
 	if err != nil {
 		return "", err
 	}
+	if m.Broker != nil {
+		if err := m.Broker.AllowGoInRoot("run"); err != nil {
+			return "", err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cache, _ := filepath.Abs(filepath.Join(m.DataDir, "modificador", "gocache"))
@@ -980,6 +995,15 @@ func (m *Modifier) doBuild() {
 		log.WriteString("o build terminou sem erro mas o binário não apareceu\n")
 		finish("erro", backup)
 		return
+	}
+
+	if m.Broker != nil {
+		if err := m.Broker.AllowBinarySwap(bin); err != nil {
+			_ = os.Remove(tmp)
+			fmt.Fprintf(&log, "troca de binário recusada pelo portão: %v\n", err)
+			finish("erro", backup)
+			return
+		}
 	}
 
 	if err := os.Rename(tmp, bin); err != nil {

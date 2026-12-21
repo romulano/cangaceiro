@@ -12,6 +12,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"cangaceiro/broker"
+	"cangaceiro/sandbox"
 )
 
 type ProgramsList struct {
@@ -111,6 +114,10 @@ type ProgramRun struct {
 	CacheDir   string
 	MaxTimeout time.Duration
 	MaxOutput  int
+	// Broker: portão de política + auditoria para a (re)compilação sob demanda.
+	Broker *broker.Broker
+	// Sandbox: se != nil, o programa roda num container descartável. nil = host.
+	Sandbox *sandbox.Runner
 }
 
 func (t *ProgramRun) Name() string { return "program_run" }
@@ -148,6 +155,14 @@ func (t *ProgramRun) Run(ctx context.Context, raw json.RawMessage) (string, erro
 	binPath, exists, stale := programBinary(t.Dir, a.Name)
 	staleWarn := ""
 	if !exists || stale {
+		if t.Broker != nil {
+			if _, err := t.Broker.CompileProgramDir(a.Name); err != nil {
+				if exists {
+					return "", fmt.Errorf("recompilação recusada pelo portão: %v", err)
+				}
+				return "", fmt.Errorf("compilação recusada pelo portão: %v", err)
+			}
+		}
 		log, err := BuildProgram(ctx, toolDir, a.Name, t.CacheDir, 4*time.Minute)
 		if err != nil {
 			if exists {
@@ -169,23 +184,33 @@ func (t *ProgramRun) Run(ctx context.Context, raw json.RawMessage) (string, erro
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	shell := shellQuote(binPath)
+	binForShell := binPath
+	if t.Sandbox != nil {
+		binForShell = t.Sandbox.ProgramBinInContainer(a.Name)
+	}
+	shell := shellQuote(binForShell)
 	if strings.TrimSpace(a.Args) != "" {
 		shell += " " + a.Args
 	}
-	cmd := exec.CommandContext(cctx, "bash", "-c", shell)
-	cmd.Dir = t.WorkDir
-	cmd.Env = append(os.Environ(), t.Env...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
-	cmd.WaitDelay = 5 * time.Second
 
-	out, runErr := cmd.CombinedOutput()
+	var out []byte
+	var runErr error
+	if t.Sandbox != nil {
+		out, runErr = t.Sandbox.Run(cctx, shell)
+	} else {
+		cmd := exec.CommandContext(cctx, "bash", "-c", shell)
+		cmd.Dir = t.WorkDir
+		cmd.Env = append(os.Environ(), t.Env...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process != nil {
+				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+			return nil
+		}
+		cmd.WaitDelay = 5 * time.Second
+		out, runErr = cmd.CombinedOutput()
+	}
 	text := staleWarn + string(out)
 	max := t.MaxOutput
 	if max <= 0 {

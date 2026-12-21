@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
+	"cangaceiro/roe"
 	"cangaceiro/scope"
 )
 
@@ -18,6 +20,8 @@ type Guard struct {
 	Scope                  *scope.Scope
 	AllowReadFetchOffScope bool
 	NetworkTools           map[string]bool
+	// RoE: regras de engajamento (janela de tempo, rate limit, exclusões). nil = sem RoE.
+	RoE *roe.RoE
 
 	AutoScopeVhosts bool
 	OnScopeExpand   func(added []string, note string)
@@ -27,10 +31,12 @@ type Guard struct {
 
 func DefaultNetworkTools() map[string]bool {
 	return map[string]bool{
-		"bash":         true,
-		"http_request": true,
-		"program_run":  true,
-		"browser":      true,
+		"bash":          true,
+		"http_request":  true,
+		"program_run":   true,
+		"browser":       true,
+		"session_start": true,
+		"session_send":  true,
 	}
 }
 
@@ -47,6 +53,13 @@ func (g *Guard) Check(tool, preview string) (bool, string) {
 			if !(g.AllowReadFetchOffScope && isResearchRead(tool, preview)) {
 				return false, fmt.Sprintf("fora do escopo autorizado: %s", strings.Join(out, ", "))
 			}
+		}
+	}
+
+	if g.RoE.Active() && (len(g.NetworkTools) == 0 || g.NetworkTools[tool]) {
+		hosts := scope.ConnectTargets(tool, preview)
+		if ok, reason := g.RoE.Check(time.Now(), tool, preview, hosts); !ok {
+			return false, "RoE: " + reason
 		}
 	}
 

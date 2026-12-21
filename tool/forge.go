@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"cangaceiro/broker"
 	"cangaceiro/llm"
 )
 
@@ -20,6 +21,8 @@ type Forge struct {
 	CacheDir  string
 	WorkDir   string
 	BuildWait time.Duration
+	// Broker: portão de política + auditoria para a compilação. nil = sem portão.
+	Broker *broker.Broker
 
 	mu     sync.Mutex
 	client llm.Chatter
@@ -132,6 +135,14 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 		f.say("nota: 'go' não está no host; vou compilar pelo container golang (fallback)")
 	}
 	toolDir := filepath.Join(f.Dir, a.Name)
+	if f.Broker != nil {
+		dir, err := f.Broker.CompileProgramDir(a.Name)
+		if err != nil {
+			f.say("✗ portão recusou a compilação de %q: %v", a.Name, err)
+			return "", err
+		}
+		toolDir = dir
+	}
 	if _, err := os.Stat(toolDir); err == nil {
 		if _, err := os.Stat(filepath.Join(toolDir, "main.go")); err == nil {
 			return fmt.Sprintf("o programa %q já existe no arsenal — use program_run name=%q (não refiz).", a.Name, a.Name), nil
@@ -202,6 +213,9 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 			}
 			res += "\nConsulte o -h do programa (program_run name=" + a.Name + " args=\"-h\") para as flags."
 			success = true
+			if f.Broker != nil {
+				f.Broker.Record("forge_build", toolDir, true, "")
+			}
 			return res, nil
 		}
 		errTail := tailLines(log, 40)
