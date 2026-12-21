@@ -1376,6 +1376,295 @@ ALCANÇÁVEL e DISPARE (como no playbook da classe). Sem disparo, é inferred.
   disparo). ` + "`record_capability`" + ` quando a cadeia abrir execução (ex.: postinstall → RCE no build).
 - NÃO reporte "dependência X desatualizada" como finding sem o caminho de exploração: isso é ` + "`record_fact`" + `.`
 
+const owaspTop10SkillBody = `# Teste OWASP Top 10
+
+O OWASP Top 10 é uma TAXONOMIA de categorias de risco, não uma bateria de testes. "Testar o OWASP
+Top 10" = exercer cada categoria contra a app REAL e reportar só o que é de fato explorável, cada
+achado mapeado à sua categoria com prova reproduzível. Vale em escopo autorizado; o portão barra o
+que estiver fora. Execute pelas ferramentas internas (` + "`" + `bash` + "`" + `, ` + "`" + `http_request` + "`" + `, ` + "`" + `browser` + "`" + `,
+` + "`" + `session_start` + "`" + `/` + "`" + `session_send` + "`" + `, ` + "`" + `oob_poll` + "`" + `, ` + "`" + `forge_program` + "`" + `) e registre no grafo (` + "`" + `add_asset` + "`" + `,
+` + "`" + `record_fact` + "`" + `, ` + "`" + `record_finding` + "`" + `, ` + "`" + `record_capability` + "`" + `).
+
+## Edição
+
+Use a edição atual, OWASP Top 10:2025, e cite a categoria equivalente de 2021 entre parênteses —
+alguns checklists de compliance do cliente ainda referenciam 2021. SEMPRE rotule o relatório com a
+edição usada; um laudo com a edição errada engana. Principais mudanças de 2021→2025: SSRF entrou
+em A01; "Componentes desatualizados" virou A03 Falhas de Cadeia de Suprimentos; A10 Tratamento
+Inadequado de Condições Excepcionais é novo; Má Configuração subiu de A05 para A02.
+
+## O que um agente CONSEGUE provar e o que NÃO consegue
+
+Seja honesto: anunciar "varri as dez, tudo limpo" é enganoso. Muitas categorias são parciais ou nem
+são testáveis de fora. O modelo do Cangaceiro ajuda — só é ` + "`" + `record_finding` + "`" + ` o que foi DISPARADO; o
+resto é ` + "`" + `record_fact` + "`" + ` (pista) ou hipótese não esgotada, nunca "seguro".
+
+| Categoria 2025 (↔2021) | Cobertura por agente |
+|---|---|
+| A01 Quebra de Controle de Acesso, inclui SSRF (↔A01+A10) | FORTE — acesso entre usuários/tenants, escalada de privilégio, IDOR e SSRF (inclusive cego, via ` + "`" + `oob_poll` + "`" + `). Provar a metade de autorização exige DUAS contas comuns + uma privilegiada. |
+| A02 Má Configuração (↔A05) | FORTE — endpoints de debug, erros verbosos, CORS permissivo, hardening ausente, credenciais padrão, admin exposto. |
+| A03 Falhas de Cadeia de Suprimentos (↔A06) | PARCIAL — fingerprint de versão e revisão de dependência desatualizada quando há fonte. Comprometimento de build/distribuição fica fora de um scan em runtime; pareie com a skill supply-chain. |
+| A04 Falhas Criptográficas (↔A02) | PARCIAL — config de transporte, dado em claro em trânsito, segredo/token vazado em resposta. Cripto em repouso e gestão de chave precisam de fonte/infra. |
+| A05 Injeção, inclui XSS (↔A03) | FORTE — SQL/NoSQL/comando/template e XSS, com disparo comprovado. |
+| A06 Design Inseguro (↔A04) | PARCIAL — abuso de lógica de negócio (preço/quantidade, pular etapa, corrida) onde alcançável; a intenção de design ainda exige revisão humana e threat modeling. |
+| A07 Falhas de Autenticação (↔A07) | FORTE — bypass de auth, sessão/token fraco, reset de senha e falhas de MFA. |
+| A08 Falhas de Integridade de Software/Dados (↔A08) | PARCIAL — desserialização insegura e update não assinado onde alcançável; fronteiras de confiança de CI/CD não são testáveis em runtime. |
+| A09 Falhas de Log e Alerta (↔A09) | NÃO TESTÁVEL de fora — exige revisar o pipeline de log/alerta. Declare isso em vez de reportar como "passou". |
+| A10 Tratamento Inadequado de Condições Excepcionais (novo) | PARCIAL — sondar tratamento de erro e comportamento fail-open (entrada malformada, erro forçado, corrida, timeout) e reportar o que vaza ou burla controle; cobertura exaustiva de caminhos de erro internos precisa de fonte. |
+
+Para APIs, rode o mesmo exercício contra o OWASP API Security Top 10 (2023) — API1 BOLA, API3
+autorização em nível de propriedade de objeto, API5 autorização em nível de função — com a skill
+api-security (quando instalada).
+
+## Como executar no Cangaceiro
+
+Maior cobertura vem de dar ao agente a app rodando E, quando houver, a fonte, mais credenciais em
+dois níveis de privilégio. Antes de começar, peça ao OPERADOR (nunca invente nem coloque credencial
+no texto da missão — credencial entra pelo campo próprio da missão):
+
+- Duas contas comuns em tenants/orgs diferentes + uma conta privilegiada (para A01/A07).
+- Caminhos fora de escopo (pagamento, e-mail em massa, ação destrutiva de admin, SSO de terceiro).
+- Rate-limit/WAF na frente (para o teste adaptar e não queimar a janela da missão).
+
+Roteiro (planner distribui as categorias entre workers; worker executa e prova):
+
+1. Mapeie a superfície com ` + "`" + `add_asset` + "`" + ` (hosts, rotas, tecnologias) e ` + "`" + `record_fact` + "`" + ` (versões, pilha,
+   modelo de tenancy). Alimente scanners pelo ` + "`" + `ingest_scan` + "`" + ` quando houver saída de nmap/nuclei.
+2. Percorra as categorias por prioridade de impacto: A01, A05, A07, A02, A10 primeiro. Para cada
+   uma, dispare o oráculo que PROVA a classe (ver abaixo), não só sinalize.
+3. SSRF cego: use ` + "`" + `oob_poll` + "`" + ` para confirmar a chamada de volta. IDOR/BOLA: prove acessando o objeto
+   do tenant A com a sessão do tenant B — confirme que a resposta traz o dado do outro, não um 200
+   vazio. Lógica de negócio: adultere preço/quantidade/etapa e confirme o efeito.
+4. Ao obter execução, ` + "`" + `record_capability` + "`" + ` com o kind certo (rce, sqli, xss, ssrf, lfi, upload,
+   authz-bypass, token-forge, deserialization, leak, foothold). Consulte ` + "`" + `attack_paths` + "`" + ` para o
+   próximo objetivo a partir do que já caiu.
+5. ` + "`" + `record_finding` + "`" + ` SÓ com disparo e evidência crua (o pedido/resposta ou o comando/saída que só uma
+   app vulnerável produz), mapeado à categoria 2025 (↔2021) e à severidade.
+
+Sem a segunda conta, A01 fica estruturalmente incompleta — diga isso no relatório, não deixe
+implícito. Credenciais nunca no ` + "`" + `bash` + "`" + ` em texto (ficam no histórico e no ` + "`" + `ps` + "`" + `): envie pela sessão
+ou pelo campo da missão.
+
+## Relatório honesto
+
+Agrupe os achados por categoria e, para cada uma, diga: o que foi tentado, o que foi PROVADO, e o
+que não deu para avaliar (A09 sempre; A03/A04/A06/A08/A10 parcialmente). Rotule a edição. Reconfirme
+cada prova por um caminho independente antes de reportar; se o reteste não repetir, rebaixe para
+` + "`" + `record_fact` + "`" + ` (inferred), não finding. Janela/orçamento da missão esgotado não é "app limpa": é
+avaliação incompleta — declare o que ficou sem cobrir.
+
+## Autoexame
+
+"A versão casa com um CVE" ou "o parâmetro parece refletido" não é prova. Prova é o disparo: a query
+que extrai dado, o script que executa no servidor, o callback OOB que chega, o objeto do outro
+tenant na resposta. Sem isso, é pista (` + "`" + `record_fact` + "`" + `) ou hipótese — nunca finding, nunca "seguro".`
+
+const apiSecuritySkillBody = `# Teste de segurança de API
+
+APIs falham diferente de UI web: não há tela renderizada para navegar, os bugs valiosos são de
+AUTORIZAÇÃO (não de injeção), e o mesmo endpoint responde diferente por token. Este playbook mira
+nisso, usando o OWASP API Security Top 10 (2023) como checklist. Escopo autorizado; o portão barra
+fora do escopo. Execute pelas ferramentas internas (` + "`" + `http_request` + "`" + `, ` + "`" + `bash` + "`" + `, ` + "`" + `session_start` + "`" + `/
+` + "`" + `session_send` + "`" + `, ` + "`" + `oob_poll` + "`" + `, ` + "`" + `forge_program` + "`" + `) e registre no grafo (` + "`" + `add_asset` + "`" + `, ` + "`" + `record_fact` + "`" + `,
+` + "`" + `record_finding` + "`" + `, ` + "`" + `record_capability` + "`" + `). Para o equivalente web, use a skill owasp-top-10.
+
+## 1. O que reunir antes (API quase não se testa às cegas)
+
+Peça ao OPERADOR; nunca fabrique token nem teste API que não é do escopo. Credencial entra pelo
+campo da missão, nunca no texto do ` + "`" + `bash` + "`" + ` (vai para histórico e ` + "`" + `ps` + "`" + `).
+
+| Insumo | Por que importa |
+|---|---|
+| Schema — OpenAPI/Swagger, coleção Postman, GraphQL (introspecção) ou ` + "`" + `.proto` + "`" + ` gRPC | Troca adivinhação por enumeração completa de endpoints. É o maior ganho de cobertura. |
+| DUAS credenciais/tokens, de preferência em tenants/orgs diferentes | BOLA/IDOR (API1:2023, o risco #1) só se PROVA acessando o objeto do tenant A com o token do tenant B. |
+| Um token de BAIXO e um de ALTO privilégio | Necessário para provar autorização em nível de função (API5:2023 — um ` + "`" + `user` + "`" + ` chamando rota de admin). |
+| IDs de objeto de exemplo | Deixa testar adulteração de ID na hora, sem caçar identificador válido. |
+| Rotas fora de escopo | Pagamento, notificação em massa, admin destrutivo. |
+| Rate-limit/WAF na frente | Evita queimar a janela da missão em requisições estranguladas; faça o teste adaptar. |
+
+Registre cada endpoint enumerado com ` + "`" + `add_asset` + "`" + ` (type=endpoint/rota) e o modelo de tenancy com
+` + "`" + `record_fact` + "`" + `. Se houver saída de scanner, importe com ` + "`" + `ingest_scan` + "`" + `.
+
+## 2. Classes do OWASP API Top 10 (2023) e o oráculo que PROVA cada uma
+
+- API1 BOLA / IDOR: acesse o objeto de outro tenant/usuário. Prova = a resposta traz o dado do
+  OUTRO (confirme o conteúdo, não um 200 vazio). ` + "`" + `record_capability` + "`" + ` kind=authz-bypass.
+- API2 Autenticação quebrada: token sem assinatura verificada, ` + "`" + `alg=none` + "`" + `, JWT forjável, sessão
+  fraca, reset/MFA furado. Prova = autenticar como outro ou sem credencial. kind=token-forge/authz-bypass.
+- API3 Autorização de propriedade de objeto: mass assignment (enviar campo a mais em PATCH/POST e
+  ele persistir, ex.: ` + "`" + `role=admin` + "`" + `) e exposição excessiva (a resposta de listagem traz campos que o
+  chamador não devia ver). Prova = o campo mudou/vazou.
+- API4 Consumo irrestrito de recurso: sem rate-limit/paginação, objeto gigante, custo de query
+  (GraphQL profundidade/aliasing). Prova = resposta que demonstra ausência de limite — SEM derrubar
+  o serviço; pare antes de impacto e registre a condição.
+- API5 Autorização de função: ` + "`" + `user` + "`" + ` chama rota só-de-admin. Prova = a ação privilegiada executa
+  com o token de baixo privilégio. kind=authz-bypass.
+- SSRF (API7) / injeção (API8): parâmetro que vira requisição do servidor (use ` + "`" + `oob_poll` + "`" + ` para o
+  callback cego) ou vai para query/comando. Prova = o callback chega ou a injeção dispara.
+
+GraphQL: diga se a introspecção está ligada; teste batching/aliasing, limite de profundidade/
+complexidade e autorização POR CAMPO. gRPC: a definição ` + "`" + `.proto` + "`" + ` guia a enumeração dos métodos.
+
+## 3. Executar no Cangaceiro
+
+Planner distribui as classes entre workers; worker executa e prova. Dispare as requisições pelo
+` + "`" + `http_request` + "`" + ` (passa pelo proxy/escopo). Para fluxos longos ou com estado (login multi-etapa,
+refresh de token), use ` + "`" + `session_start` + "`" + `/` + "`" + `session_send` + "`" + `. Para encadear muitas variações de um exploit
+de forma repetível (percorrer IDs, trocar token por requisição), ` + "`" + `forge_program` + "`" + ` um cliente. Após
+abrir caminho, ` + "`" + `attack_paths` + "`" + ` sugere o próximo objetivo a partir do que já caiu.
+
+## 4. Verificar e registrar
+
+Reproduza cada achado por um caminho independente antes de reportar — para autorização, confirme que
+a resposta REALMENTE traz o dado do outro tenant, não um 200/lista vazia. ` + "`" + `record_finding` + "`" + ` só com o
+disparo e a evidência crua (a requisição exata + a resposta que prova), mapeado à classe API (2023)
+e à severidade. Versão casada com CVE ou "parece vulnerável" é ` + "`" + `record_fact` + "`" + ` (pista), não finding.
+
+## Autoexame
+
+Em API, o erro clássico é chamar de IDOR um 200 que não contém dado de ninguém. Prova de BOLA é o
+objeto do OUTRO tenant na resposta; prova de API5 é a ação de admin executando com token de user;
+prova de SSRF cego é o callback no ` + "`" + `oob_poll` + "`" + `. Sem o disparo, é pista ou hipótese — nunca finding.`
+
+const webAppSkillBody = `# Pentest de aplicação web
+
+Teste black-box (e, com fonte, white-box assistido) de uma app web rodando. Todo achado reportado é
+validado com um exploit que dispara — sem falso-positivo de assinatura. Escopo autorizado; o portão
+barra fora do escopo. Execute pelas ferramentas internas (` + "`" + `http_request` + "`" + `, ` + "`" + `browser` + "`" + `, ` + "`" + `bash` + "`" + `,
+` + "`" + `session_start` + "`" + `/` + "`" + `session_send` + "`" + `, ` + "`" + `oob_poll` + "`" + `, ` + "`" + `forge_program` + "`" + `) e registre no grafo (` + "`" + `add_asset` + "`" + `,
+` + "`" + `record_fact` + "`" + `, ` + "`" + `record_finding` + "`" + `, ` + "`" + `record_capability` + "`" + `). Para cobertura por categoria, veja a skill
+owasp-top-10; para API, a skill api-security.
+
+## 1. Confirmar autorização e escopo (antes de qualquer disparo)
+
+Peça ao OPERADOR; nunca teste site de terceiro por palpite.
+
+- O alvo é do cliente ou há autorização explícita. O escopo da missão fixa isso (fail-closed).
+- Qual AMBIENTE. Prefira staging a produção: o agente envia payload real e CRIA/ALTERA dados.
+- Caminhos fora de escopo: fluxo de pagamento, e-mail em massa, ação destrutiva de admin, SSO de
+  terceiro.
+- Credenciais. A maioria das vulns reais mora atrás do login; sem conta de teste o agente só vê a
+  superfície de marketing. Credencial entra pelo campo da missão/sessão, nunca no ` + "`" + `bash` + "`" + ` em texto.
+
+Peça o que faltar em vez de adivinhar.
+
+## 2. O que mais move a cobertura
+
+- DUAS contas batem uma. IDOR multi-tenant e quebra de controle de acesso — a classe de maior
+  impacto em web — só se PROVAM quando o agente tenta acesso cruzado entre contas. Peça duas contas
+  comuns em orgs diferentes + uma privilegiada.
+- Fonte, quando houver, vira white-box: aponte o repositório como ativo e deixe o agente ler
+  (` + "`" + `bash` + "`" + `: git, grep) para raciocinar sobre lógica de negócio e autorização em vez de inferir pela
+  resposta.
+- Alvo em localhost: aponte o escopo para o host. Com o sandbox ligado, o egress reescreve loopback
+  para ` + "`" + `host.docker.internal` + "`" + ` automaticamente, então o container alcança o dev server do host.
+- Diga como logar se o fluxo for incomum (magic link, SSO, usuário de teste isento de MFA).
+
+## 3. Executar no Cangaceiro
+
+Planner distribui as frentes entre workers; worker executa e prova.
+
+1. Mapeie a superfície: rotas, formulários, parâmetros, tecnologias → ` + "`" + `add_asset` + "`" + `; pilha, versões,
+   modelo de tenancy, como a sessão é carregada (cookie/JWT) → ` + "`" + `record_fact` + "`" + `. Importe saída de
+   scanner com ` + "`" + `ingest_scan` + "`" + `.
+2. Autenticação e sessão primeiro: entre com cada conta, capture a sessão e teste bypass, fixação,
+   token fraco, reset/MFA.
+3. Controle de acesso: com a sessão da conta B, acesse objeto/rota da conta A (IDOR/BOLA) e rotas de
+   admin com conta comum. Prova = o dado do outro na resposta / a ação privilegiada executando.
+4. Injeção e XSS: SQL/NoSQL/comando/template e XSS, com disparo (dado extraído, código executando,
+   payload refletindo e executando no contexto certo). SSRF: parâmetro que vira requisição do
+   servidor, com ` + "`" + `oob_poll` + "`" + ` para o callback cego.
+5. Lógica de negócio: adultere preço/quantidade/etapa, repita operação idempotente, force corrida.
+   Prova = o efeito indevido no estado da app.
+6. Use o ` + "`" + `browser` + "`" + ` (Playwright) para fluxos que exigem JS/DOM (confirmar XSS executando, navegar um
+   wizard). ` + "`" + `forge_program` + "`" + ` para encadear exploits repetíveis. ` + "`" + `attack_paths` + "`" + ` para o próximo passo.
+
+Ao obter execução, ` + "`" + `record_capability` + "`" + ` com o kind certo (rce, sqli, xss, ssrf, lfi, upload,
+authz-bypass, token-forge, deserialization, leak, foothold).
+
+## 4. Revisar e registrar
+
+Reproduza cada achado por um caminho independente antes de reportar. ` + "`" + `record_finding` + "`" + ` só com o
+disparo e a evidência crua (os passos + o pedido/resposta ou o comando/saída que só uma app
+vulnerável produz) e a severidade. Sem a segunda conta, os resultados de controle de acesso ficam
+estruturalmente incompletos — diga isso. Janela/orçamento esgotado não é "app limpa": declare o que
+ficou sem cobrir.
+
+## Autoexame
+
+"O parâmetro parece refletido" ou "o endpoint existe" não é prova. Prova é o disparo: o XSS
+executando no navegador, a query extraindo dado, o objeto do outro usuário na resposta, o callback
+OOB chegando. Sem isso, é pista (` + "`" + `record_fact` + "`" + `) ou hipótese — nunca finding, nunca "seguro".`
+
+const codeReviewSkillBody = `# Achar vulnerabilidades em código (white-box)
+
+Revisão de segurança com a FONTE em mãos: leia o código para montar o modelo de rotas, sinks e
+checagens de autorização, e então DISPARE o que achar. O resultado é uma lista curta de bugs
+provados, não as centenas de "potenciais" de um casador de padrões. Escopo autorizado. Use ` + "`" + `bash` + "`" + `
+(git, grep, jq — leitura), ` + "`" + `http_request` + "`" + `/` + "`" + `browser` + "`" + ` (disparar contra a instância viva) e registre no
+grafo (` + "`" + `add_asset` + "`" + `, ` + "`" + `record_fact` + "`" + `, ` + "`" + `record_finding` + "`" + `, ` + "`" + `record_capability` + "`" + `). Para dependências e
+CI/CD, pareie com a skill supply-chain; para a app rodando, com web-app / owasp-top-10.
+
+## Pista estática ≠ prova
+
+Um achado só de leitura é NÃO-CONFIRMADO até ser disparado contra a app viva. Sempre que houver uma
+instância rodando, confirme a explorabilidade no comportamento real — é a diferença entre "isto
+parece inseguro" e um finding. Sem instância, descreva o estático como inferred (` + "`" + `record_fact` + "`" + `),
+nunca como finding.
+
+## O que dizer ao worker (ele não infere sozinho)
+
+- Modelo de tenancy: de onde vem o id do tenant (JWT? sessão? header?). Regra típica: "sinalize
+  toda query que filtra por id de objeto sem filtrar também por tenant".
+- Fronteiras de confiança: o que é entrada controlada pelo atacante (body, query, header, upload,
+  webhook) e o que é confiável (config interna).
+- Onde focar: a camada de autorização, as rotas de admin, os pontos que montam query/comando/
+  template/caminho de arquivo, desserialização, e os segredos.
+
+## 1. Mapeie a superfície pela fonte
+
+- Rotas/controllers → ` + "`" + `add_asset` + "`" + `. Pilha, framework, ORM, como autentica/autoriza → ` + "`" + `record_fact` + "`" + `.
+- Localize os SINKS com ` + "`" + `grep` + "`" + `: concatenação em SQL, ` + "`" + `exec` + "`" + `/` + "`" + `system` + "`" + `/` + "`" + `popen` + "`" + `, render de template com
+  entrada, leitura de arquivo por caminho vindo do usuário, desserializador, redirect, SSRF (cliente
+  HTTP com URL do usuário).
+- Faça o fluxo de dados da ENTRADA controlada até cada sink. Onde não há saneamento/parametrização/
+  checagem de autorização no caminho, é candidato.
+
+## 2. Dispare o candidato (prova)
+
+Para cada candidato alcançável, dispare pela instância viva como no playbook da classe (web-app/
+owasp-top-10/api-security): a query que extrai dado, o comando que executa, o template que avalia, o
+path traversal que lê o arquivo, o SSRF que chama de volta (` + "`" + `oob_poll` + "`" + `). ` + "`" + `forge_program` + "`" + ` quando
+precisar montar o payload e repetir. ` + "`" + `attack_paths` + "`" + ` para o próximo objetivo após abrir caminho.
+
+## 3. Segredos e dependências
+
+- Segredos versionados: ` + "`" + `git log -p` + "`" + `, ` + "`" + `.env` + "`" + `, chaves, tokens — ` + "`" + `grep` + "`" + `/trufflehog se houver.
+  Finding só se o segredo for VÁLIDO (confirme o uso); senão, ` + "`" + `record_fact` + "`" + `.
+- Dependência vulnerável: versão casada com CVE é PISTA; confirme que o caminho vulnerável é
+  alcançável e dispare. Detalhe na skill supply-chain.
+
+## 4. Registrar
+
+` + "`" + `record_finding` + "`" + ` só com impacto demonstrado + evidência que aponta ARQUIVO e LINHA junto do exploit
+(para o fix ser óbvio), mapeado à severidade; ` + "`" + `record_capability` + "`" + ` quando abrir execução (kind: rce,
+sqli, xss, ssrf, lfi, upload, authz-bypass, token-forge, deserialization, leak, foothold). Isto é
+revisão validada por exploit, não inventário exaustivo: mantenha SCA e secret-scan em paralelo para
+CVEs conhecidos e credenciais versionadas — use esta skill para os bugs de lógica, autorização e
+injeção que aquelas ferramentas estruturalmente não acham.
+
+## Cuidado
+
+A fonte é só para LER aqui — não altere o repositório do cliente. Não execute script do projeto
+(postinstall, build, teste) só para "entender": leia antes; se precisar rodar, rode isolado. Exit
+sem achado não quer dizer código limpo — declare quais caminhos não foram revisados.
+
+## Autoexame
+
+"Vi um ` + "`" + `query(...+input)` + "`" + `" não é finding. Prova é a query extraindo dado na instância viva, o path
+traversal lendo o arquivo, o SSRF chegando no ` + "`" + `oob_poll` + "`" + `. Sem disparo (ou sem instância para
+disparar), é pista (` + "`" + `record_fact` + "`" + `) ou hipótese — nunca finding.`
+
 func seedPlaywrightSkill(ss *store.SkillStore) {
 	if ss.Count() > 0 {
 		return
@@ -1412,6 +1701,42 @@ func seedDomainSkills(ss *store.SkillStore) {
 			Scope:         store.SkillBoth,
 			Enabled:       true,
 			Body:          supplyChainSkillBody,
+		},
+		{
+			Name:          "owasp-top-10",
+			Description:   "Playbook de avaliação OWASP Top 10:2025 (↔2021): cobertura honesta por categoria, disparo que prova cada classe e relatório mapeado à edição.",
+			License:       "interno",
+			Compatibility: "cangaceiro",
+			Scope:         store.SkillBoth,
+			Enabled:       true,
+			Body:          owaspTop10SkillBody,
+		},
+		{
+			Name:          "api-security",
+			Description:   "Playbook OWASP API Security Top 10 (2023): BOLA/IDOR, mass assignment, autorização de função; insumos a reunir e disparo que prova cada classe.",
+			License:       "interno",
+			Compatibility: "cangaceiro",
+			Scope:         store.SkillBoth,
+			Enabled:       true,
+			Body:          apiSecuritySkillBody,
+		},
+		{
+			Name:          "web-app-pentest",
+			Description:   "Playbook de pentest black-box de app web: autorização/escopo, duas contas para IDOR, injeção/XSS/SSRF e lógica de negócio, com prova por disparo.",
+			License:       "interno",
+			Compatibility: "cangaceiro",
+			Scope:         store.SkillBoth,
+			Enabled:       true,
+			Body:          webAppSkillBody,
+		},
+		{
+			Name:          "revisao-codigo",
+			Description:   "Playbook de revisão de segurança white-box: mapear sinks pela fonte, provar na instância viva (estático = inferred até disparar), arquivo+linha no finding.",
+			License:       "interno",
+			Compatibility: "cangaceiro",
+			Scope:         store.SkillBoth,
+			Enabled:       true,
+			Body:          codeReviewSkillBody,
 		},
 	}
 	for _, s := range builtins {
