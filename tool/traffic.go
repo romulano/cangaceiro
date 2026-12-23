@@ -81,7 +81,7 @@ func (t *RecordFinding) Schema() json.RawMessage {
 "evidence":{"type":"string","description":"Prova: comando + trecho de requisição/resposta."}
 },"required":["title","severity","detail"]}`)
 }
-func (t *RecordFinding) Run(_ context.Context, raw json.RawMessage) (string, error) {
+func (t *RecordFinding) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	var f struct {
 		Title    string `json:"title"`
 		Severity string `json:"severity"`
@@ -96,7 +96,7 @@ func (t *RecordFinding) Run(_ context.Context, raw json.RawMessage) (string, err
 		return "", fmt.Errorf("title e detail são obrigatórios")
 	}
 	id := t.Store.SaveFinding(store.Finding{
-		Title: f.Title, Severity: f.Severity, Target: f.Target, Detail: f.Detail, Evidence: f.Evidence,
+		Title: f.Title, Severity: f.Severity, Target: f.Target, Detail: f.Detail, Evidence: f.Evidence, Hyp: store.HypFrom(ctx),
 	})
 	return fmt.Sprintf("achado #%d registrado: [%s] %s", id, f.Severity, f.Title), nil
 }

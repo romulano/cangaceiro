@@ -111,7 +111,7 @@ var domainKeywords = map[string][]string{
 	"active-directory":  {"active directory", "kerber", "ntlm", "kerberoast", "asrep", "dcsync", "adcs", "ad cs", "gpo", "silver ticket", "golden ticket"},
 	"ia-agentes":        {"llm", "prompt inject", "prompt-inject", "jailbreak", "mcp", " rag", "tool poison", "agent"},
 	"nuvem":             {"imds", "169.254.169.254", "metadata", "s3 bucket", " s3 ", "aws ", "azure", "gcp", "cloud", "nuvem"},
-	"acesso-identidade": {"idor", "bola", "authz", "authoriz", "autoriz", "autentic", "login", "senha", "password", "session", "sessão", "cookie", "oauth", "saml", "jwt", "mass assignment", "mass-assignment", "parameter pollution", "privil", "account", "conta", "2fa", "otp", "recuper"},
+	"acesso-identidade": {"idor", "bola", "authz", "authoriz", "autoriz", "autentic", "login", "senha", "password", "session", "sessão", "cookie", "oauth", "saml", "jwt", "mass assignment", "mass-assignment", "parameter pollution", "privil", "account", "conta", "2fa", "otp", "recuper", "revog", "revoc", "revok"},
 	"injecao":           {"sql", "nosql", "ssti", "template inject", "command inj", "comando", "xxe", "lfi", "rfi", "path traversal", "traversal", "xss", "inject", "injeç"},
 	"ssrf-redirect":     {"ssrf", "server-side request", "open redirect", "redirect", "csrf", "request forgery"},
 	"arquivos-exec":     {"upload", "deserial", "desserial", "imagemagick", "ghostscript", "ffmpeg", "webshell", "file write"},

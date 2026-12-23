@@ -1187,12 +1187,29 @@ function renderGraph(vv){
     <span class="gline"><span class="gkey" style="border-color:var(--med)"></span>yields</span>
     <span class="gline"><span class="gkey" style="border-color:var(--crit)"></span>proves</span>
   </div><div id="graph-wrap"></div>`;
-  const cols=[
-    [{id:'goal',label:(S.openTask&&S.openTask.goal)||S.goal||'objetivo',type:'goal'}],
-    plan.map((s,i)=>({id:'h'+i,label:s.text,type:'intent',status:s.status})),
-    S.facts.map((f,i)=>({id:'f'+i,label:f.summary||f.detail||('fato #'+(f.id||i)),type:'fact'})),
-    S.findings.map((f,i)=>({id:'v'+i,label:(f.title||'achado'),type:'finding',sev:(f.severity||'info')})),
-  ];
+  const goalLabel=(S.openTask&&S.openTask.goal)||S.goal||'objetivo';
+  // Grafo REAL do servidor (/api/graph): arestas vindas das origens de cada
+  // hipótese e do id de hipótese gravado em cada item. Sem proveniência
+  // (missão antiga) cai no desenho heurístico antigo, avisando que é aproximado.
+  const G=(S.graph&&Array.isArray(S.graph.nodes)&&S.graph.nodes.length)?S.graph:null;
+  const realProv=!!(G&&G.has_provenance);
+  let cols, edges=[];
+  const relColor={spawns:'var(--lane-planner)',derived_from:'var(--intent)',yields:'var(--med)',proves:'var(--crit)'};
+  if(G){
+    const byType=t=>G.nodes.filter(n=>n.type===t).map(n=>({
+      id:n.id,label:(n.type==='goal'?goalLabel:n.label),type:n.type,status:n.status||'',sev:n.sev||'',verdict:n.verdict||''}));
+    cols=[ byType('goal').length?byType('goal'):[{id:'goal',label:goalLabel,type:'goal'}],
+           byType('hypothesis'),
+           byType('fact'),
+           byType('finding').concat(byType('capability')) ];
+    const known={}; cols.flat().forEach(n=>known[n.id]=true);
+    (G.edges||[]).forEach(e=>{ if(known[e.from]&&known[e.to]) edges.push([e.from,e.to,relColor[e.rel]||'var(--muted-fg)']); });
+  } else {
+    cols=[ [{id:'goal',label:goalLabel,type:'goal'}],
+           plan.map((s,i)=>({id:'h'+i,label:s.text,type:'intent',status:s.status})),
+           S.facts.map((f,i)=>({id:'f'+i,label:f.summary||f.detail||('fato #'+(f.id||i)),type:'fact'})),
+           S.findings.map((f,i)=>({id:'v'+i,label:(f.title||'achado'),type:'finding',sev:(f.severity||'info')})) ];
+  }
   const wrap=$('#graph-wrap');
   const availW=Math.max(960,((wrap&&wrap.clientWidth)||1100)-24);
   const ncol=cols.length, pad=16, gap=14, boxH=58;
@@ -1213,13 +1230,16 @@ function renderGraph(vv){
     const saved=S.graphPos[n.id];
     pos[n.id]=saved?{...def,x:saved.x,y:saved.y}:def;
   }));
-  const edges=[];
-  cols[1].forEach((h)=>edges.push(['goal',h.id,'var(--lane-planner)']));
-  const doneH=cols[1].filter(h=>h.status==='done');
-  cols[2].forEach((f,i)=>{const h=doneH[i%Math.max(1,doneH.length)]||cols[1][0];if(h)edges.push([h.id,f.id,'var(--med)']);});
-  cols[3].forEach((v,i)=>{const h=doneH[i%Math.max(1,doneH.length)]||cols[1][0];if(h)edges.push([h.id,v.id,'var(--crit)']);
-    const f=cols[2][i%Math.max(1,cols[2].length)];if(f)edges.push([f.id,v.id,'var(--intent)']);});
-  const node=n=>{const p=pos[n.id];const col=n.type==='goal'?'var(--primary)':n.type==='intent'?'var(--intent)':n.type==='fact'?'var(--info)':'var(--crit)';
+  if(!G){
+    cols[1].forEach((h)=>edges.push(['goal',h.id,'var(--lane-planner)']));
+    const doneH=cols[1].filter(h=>h.status==='done');
+    cols[2].forEach((f,i)=>{const h=doneH[i%Math.max(1,doneH.length)]||cols[1][0];if(h)edges.push([h.id,f.id,'var(--med)']);});
+    cols[3].forEach((v,i)=>{const h=doneH[i%Math.max(1,doneH.length)]||cols[1][0];if(h)edges.push([h.id,v.id,'var(--crit)']);
+      const f=cols[2][i%Math.max(1,cols[2].length)];if(f)edges.push([f.id,v.id,'var(--intent)']);});
+  }
+  const nodeCol=t=>t==='goal'?'var(--primary)':(t==='intent'||t==='hypothesis')?'var(--intent)':t==='fact'?'var(--info)':t==='capability'?'var(--med)':'var(--crit)';
+  const tyLabel=t=>({goal:'objetivo',hypothesis:'hipótese',intent:'hipótese',fact:'fato',finding:'achado',capability:'capacidade'}[t]||t);
+  const node=n=>{const p=pos[n.id];const col=nodeCol(n.type);
     const full=String(n.label||'').replace(/\s+/g,' ').trim();
     const maxChars=Math.max(16,Math.floor((p.w-24)/6.1));
     const lines=wrap2(full,maxChars);
@@ -1231,15 +1251,19 @@ function renderGraph(vv){
       <rect class="gbox" width="${p.w}" height="${boxH}" rx="9" fill="var(--card)" stroke="${col}" stroke-width="1.5"/>
       <rect width="4" height="${boxH}" rx="2" fill="${col}"/>
       <g clip-path="url(#${cid})">
-        <text x="12" y="18" fill="var(--muted-fg)" font-size="9" font-family="var(--mono)">${n.type}${n.status?' · '+n.status:''}${n.sev?' · '+n.sev:''}</text>
+        <text x="12" y="18" fill="var(--muted-fg)" font-size="9" font-family="var(--mono)">${esc(tyLabel(n.type))}${n.status?' · '+esc(n.status):''}${n.verdict?' · '+esc(n.verdict):''}${n.sev?' · '+esc(n.sev):''}</text>
         ${txtSvg}
       </g></g>`;};
   const edge=([a,b,c],i)=>`<path id="gedge-${i}" data-a="${esc(a)}" data-b="${esc(b)}" d="${graphEdgeD(pos,a,b,boxH)}" fill="none" stroke="${c}" stroke-width="1.5" opacity=".7"/>`;
-  const heads=['objetivo','hipóteses','fatos','achados'];
+  const heads=['objetivo','hipóteses','fatos','achados/capac.'];
   const headsSvg=heads.map((h,i)=>`<text x="${colX(i)}" y="24" fill="var(--muted-fg)" font-size="11" font-weight="600">${h.toUpperCase()}</text>`).join('');
-  if(!plan.length&&!S.findings.length&&!S.facts.length){ $('#graph-wrap').innerHTML='<div class="empty"><div class="big">⬡</div><div><b>A cadeia aparece durante a missão.</b><br>objetivo → hipóteses → fatos → achados.</div></div>'; return; }
+  const vazio=cols.slice(1).every(c=>!c.length);
+  if(vazio){ $('#graph-wrap').innerHTML='<div class="empty"><div class="big">⬡</div><div><b>A cadeia aparece durante a missão.</b><br>objetivo → hipóteses → fatos → achados.</div></div>'; return; }
+  const rodape=realProv
+    ? 'Cadeia REAL de proveniência: cada aresta vem da origem declarada da hipótese (<span class="mono">derived_from</span>) e do id de hipótese gravado em cada fato/achado (<span class="mono">yields</span>/<span class="mono">proves</span>). Arraste os cards para ver melhor uma conexão.'
+    : 'Missão <b>sem rastro de proveniência</b> (anterior ao <span class="mono">/api/graph</span>): as arestas abaixo são uma <b>aproximação</b> por ordem de rodada, não o vínculo real origem→hipótese→achado.';
   $('#graph-wrap').innerHTML=`<svg id="graph-svg" width="${W}" height="${H}" style="min-width:${W}px">${headsSvg}${edges.map(edge).join('')}${cols.flat().map(node).join('')}</svg>
-    <div class="note" style="margin:10px">Cadeia derivada do pipeline (ordenação por rodada); arraste os cards para reorganizar e ver melhor uma conexão. As arestas exatas (quais fatos/achados cada hipótese gerou) dependem de um <b>/api/graph</b> tipado no servidor — <span class="mono">new_api_needed</span>.</div>`;
+    <div class="note" style="margin:10px">${rodape}</div>`;
   initGraphDrag(pos,boxH);
 }
 
@@ -1309,15 +1333,34 @@ function renderFindings(vv){
       <td><button class="pill btn" data-open="${i}">detalhe ›</button></td></tr>`).join('')}</tbody></table>`;
   $$('[data-open]',vv).forEach(b=>b.onclick=()=>openFinding(+b.dataset.open));
 }
+function findingLineage(f){
+  // Proveniência real (4.8): a hipótese que PROVOU este achado e de onde ELA veio.
+  const G=S.graph; if(!G||!Array.isArray(G.edges))return '';
+  const node='achado#'+f.id;
+  const prova=G.edges.find(e=>e.to===node&&e.rel==='proves');
+  if(!prova){
+    return `<div class="card" style="margin-top:10px"><h3>linhagem</h3>
+      <div class="soon">Este achado não tem hipótese de origem registrada (missão anterior ao rastro de proveniência).</div></div>`;
+  }
+  const hyp=G.nodes.find(n=>n.id===prova.from);
+  const origem=G.edges.filter(e=>e.to===prova.from&&(e.rel==='derived_from'||e.rel==='spawns'))
+    .map(e=>{const o=G.nodes.find(n=>n.id===e.from);return o?(o.type==='goal'?'objetivo':(o.label||e.from)):e.from;});
+  const vcls=hyp&&hyp.verdict==='confirmada'?'ok':'';
+  return `<div class="card" style="margin-top:10px"><h3>linhagem <span class="ty">origem→hipótese→achado</span></h3>
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div><span class="ty">origem</span> ${origem.length?origem.map(o=>esc(o)).join(' · '):'objetivo'}</div>
+      <div><span class="ty">hipótese</span> ${hyp?esc(hyp.label||''):''} ${hyp&&hyp.verdict?`<span class="badge ${vcls}">${esc(hyp.verdict)}</span>`:''}</div>
+      <div><span class="ty">achado</span> ${esc(f.title||'')}</div>
+    </div></div>`;
+}
 function openFinding(i){
   const f=S.findings[i]; if(!f)return;
   $('#drawer-body').innerHTML=`<h2>${esc(f.title||'achado')}</h2>
     <div style="margin:6px 0 12px"><span class="badge ${sevClass(f.severity)}">${esc(f.severity||'info')}</span>
       <span class="ty">#${f.id||i+1}</span> <span class="mono muted">${esc(f.target||'')}</span></div>
-    ${f.description?`<div class="card"><h3>descrição</h3><div style="white-space:pre-wrap">${esc(f.description)}</div></div>`:''}
-    ${(f.evidence||f.detail)?`<div class="card" style="margin-top:10px"><h3>evidência</h3><pre class="mono" style="white-space:pre-wrap;margin:0">${esc(f.evidence||f.detail)}</pre></div>`:''}
-    <div class="card" style="margin-top:10px"><h3>lineage <span class="ty">new_api_needed</span></h3>
-      <div class="soon">O sub-grafo origem→hipótese→achado e o vínculo de transações de tráfego como evidência (baseline/proof) dependem de relação <b>achado↔tráfego</b> e <b>GET /api/findings/{id}</b> no servidor.</div></div>`;
+    ${(f.detail||f.description)?`<div class="card"><h3>descrição</h3><div style="white-space:pre-wrap">${esc(f.detail||f.description)}</div></div>`:''}
+    ${f.evidence?`<div class="card" style="margin-top:10px"><h3>evidência</h3><pre class="mono" style="white-space:pre-wrap;margin:0">${esc(f.evidence)}</pre></div>`:''}
+    ${findingLineage(f)}`;
   openDrawer();
 }
 
@@ -1347,14 +1390,24 @@ function renderTraffic(vv){
     $$('[data-tx]',vv).forEach(b=>b.onclick=()=>openTx(+b.dataset.tx));
   }).catch(()=>vv.innerHTML=emptyHtml('🛰️','Sem tráfego.'));
 }
+function hdrLines(h){ if(!h)return''; try{return Object.entries(h).map(([k,v])=>k+': '+v).join('\n');}catch(e){return''} }
 function openTx(i){
   const x=S.traffic[i]; if(!x)return;
-  const req=x.request||x.req||[x.method,x.url].filter(Boolean).join(' ');
-  const res=x.response||x.resp||x.body||'';
+  // Monta a requisição/resposta a partir dos campos reais gravados
+  // (req_headers/req_body, resp_headers/resp_body) — antes a tela lia nomes
+  // que não existem e corpo e cabeçalhos nunca apareciam (4.8).
+  let reqTxt=`${x.method||''} ${x.url||x.host||''}`.trim();
+  const reqH=hdrLines(x.req_headers); if(reqH) reqTxt+='\n'+reqH;
+  if(x.req_body) reqTxt+='\n\n'+x.req_body;
+  let resTxt=`HTTP ${x.status||x.code||''}`.trim();
+  const resH=hdrLines(x.resp_headers); if(resH) resTxt+='\n'+resH;
+  if(x.resp_body) resTxt+='\n\n'+x.resp_body;
+  const flags=[x.off_scope?'<span class="badge sev-high">fora do escopo</span>':'',
+    x.truncated?'<span class="badge sev-info">corpo truncado no registro</span>':''].filter(Boolean).join(' ');
   $('#drawer-body').innerHTML=`<h2>Transação #${x.id||i}</h2>
-    <div class="mono muted" style="margin-bottom:10px">${esc(x.method||'')} ${esc(x.url||x.host||'')} — ${esc(String(x.status||x.code||''))}</div>
-    <div class="card"><h3>requisição</h3><pre class="mono" style="white-space:pre-wrap;margin:0;max-height:40vh;overflow:auto">${esc(typeof req==='object'?JSON.stringify(req,null,2):req)}</pre></div>
-    <div class="card" style="margin-top:10px"><h3>resposta</h3><pre class="mono" style="white-space:pre-wrap;margin:0;max-height:40vh;overflow:auto">${esc(typeof res==='object'?JSON.stringify(res,null,2):res)}</pre></div>`;
+    <div class="mono muted" style="margin-bottom:10px">${esc(x.method||'')} ${esc(x.url||x.host||'')} — ${esc(String(x.status||x.code||''))} ${flags}</div>
+    <div class="card"><h3>requisição</h3><pre class="mono" style="white-space:pre-wrap;margin:0;max-height:40vh;overflow:auto">${esc(reqTxt)}</pre></div>
+    <div class="card" style="margin-top:10px"><h3>resposta</h3><pre class="mono" style="white-space:pre-wrap;margin:0;max-height:40vh;overflow:auto">${esc(resTxt)}</pre></div>`;
   openDrawer();
 }
 
@@ -2857,9 +2910,9 @@ async function poll(){
     if(S.openTask&&S.openTask.status==='awaiting'){ refreshConfirmGate(); updateTaskHdr(); return; }
     if(S.gateOpenId){ S.gateOpenId=''; renderTaskDetail(); return; }
     updateTaskHdr(); buildTabs();
-    const [fd,as,ft]=await Promise.all([api('/api/findings'+tq).catch(()=>[]),api('/api/assets'+tq).catch(()=>[]),api('/api/facts'+tq).catch(()=>[])]);
-    S.findings=fd||[];S.assets=as||[];S.facts=ft||[];
-    const sig=JSON.stringify([fd,as,ft]); const mudou=sig!==S.dataSig; S.dataSig=sig;
+    const [fd,as,ft,gr]=await Promise.all([api('/api/findings'+tq).catch(()=>[]),api('/api/assets'+tq).catch(()=>[]),api('/api/facts'+tq).catch(()=>[]),api('/api/graph'+tq).catch(()=>null)]);
+    S.findings=fd||[];S.assets=as||[];S.facts=ft||[];S.graph=gr||null;
+    const sig=JSON.stringify([fd,as,ft,gr]); const mudou=sig!==S.dataSig; S.dataSig=sig;
     if(mudou&&['findings','assets','facts','overview','graph','activity','coverage','gate'].includes(activeTab))render();
     if(activeTab==='transcript'){
       if(!$('#chatcomposer')){ renderTranscript(); }

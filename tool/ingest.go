@@ -35,7 +35,7 @@ func (t *IngestScan) Schema() json.RawMessage {
 }}`)
 }
 
-func (t *IngestScan) Run(_ context.Context, raw json.RawMessage) (string, error) {
+func (t *IngestScan) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	var a struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
@@ -99,10 +99,12 @@ func (t *IngestScan) Run(_ context.Context, raw json.RawMessage) (string, error)
 		}
 	}
 	factIDs := 0
+	hyp := store.HypFrom(ctx)
 	for _, f := range res.Facts {
 		if strings.TrimSpace(f.Summary) == "" {
 			continue
 		}
+		f.Hyp = hyp
 		t.Store.SaveFact(f)
 		factIDs++
 	}

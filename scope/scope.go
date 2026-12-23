@@ -534,12 +534,53 @@ func Extract(text string) []string {
 		if isFileName(hl) {
 			continue
 		}
+		// Fora de URL e de comando de rede, descartar o que é claramente CÓDIGO
+		// e não host: chamada de método (subprocess.run(), literal de tecnologia
+		// (ASP.NET) e identificador de dois rótulos com TLD "de palavra"
+		// (metadata.name, subprocess.run). Um host real desses sufixos chega
+		// pela URL ou pelo comando de rede, que têm ramos próprios acima — este
+		// ramo genérico só empurrava o agente a disfarçar o comando.
+		if codeNotHost(text, loc[1], hl) {
+			continue
+		}
 		if !plausibleHostTLD(hl) {
 			continue
 		}
 		keep(h)
 	}
 	return out
+}
+
+// techNotHost: literais de tecnologia que casam o formato de host mas nunca são
+// um. Mantido mínimo para não descartar hosts .net reais (example.net).
+var techNotHost = map[string]bool{
+	"asp.net": true, "vb.net": true, "ado.net": true,
+}
+
+// wordyGTLD: gTLDs que também são identificadores comuns de código. Um token de
+// dois rótulos com esse sufixo, fora de URL/comando de rede, é quase sempre
+// código. Fora daqui ficam os sufixos internos (corp, lab, internal, htb…), que
+// num pentest são mais provavelmente host de verdade.
+var wordyGTLD = map[string]bool{
+	"run": true, "name": true, "app": true, "dev": true, "live": true,
+	"site": true, "store": true, "blog": true, "tech": true, "space": true,
+	"pro": true, "mobi": true, "info": true, "online": true, "cloud": true,
+	"biz": true, "xyz": true,
+}
+
+func codeNotHost(text string, end int, hl string) bool {
+	if end < len(text) && text[end] == '(' { // subprocess.run(
+		return true
+	}
+	if techNotHost[hl] {
+		return true
+	}
+	if strings.Count(hl, ".") == 1 {
+		if i := strings.LastIndex(hl, "."); i >= 0 && wordyGTLD[hl[i+1:]] {
+			return true
+		}
+	}
+	return false
 }
 
 func hostFromURL(u string) string {

@@ -8,6 +8,8 @@ services:
       CANGACEIRO_SCOPE: ${CANGACEIRO_SCOPE:-}
       CANGACEIRO_WEB_TOKEN: ${CANGACEIRO_WEB_TOKEN:-}
       BRAVE_API_KEY: ${BRAVE_API_KEY:-}
+      GAIOLA_URL: ${GAIOLA_URL:-http://127.0.0.1:8080}
+      GAIOLA_TOKEN: ${GAIOLA_TOKEN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

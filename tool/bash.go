@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"syscall"
 	"time"
 
+	"cangaceiro/safeenv"
 	"cangaceiro/sandbox"
 )
 
@@ -73,7 +73,7 @@ func (b *Bash) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	} else {
 		cmd := exec.CommandContext(cctx, "bash", "-c", a.Command)
 		cmd.Dir = b.WorkDir
-		cmd.Env = append(os.Environ(), b.Env...)
+		cmd.Env = safeenv.With(b.Env)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error {
 			if cmd.Process != nil {

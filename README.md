@@ -17,8 +17,11 @@ Você descreve o objetivo e define o escopo; ele levanta hipóteses de ataque, e
 os testes, grava cada requisição feita e só registra uma vulnerabilidade quando
 consegue **prová-la**. No fim, entrega o laudo pronto.
 
-Tudo cabe em **um único binário**, sem dependências: chat no terminal ou painel web
-no navegador.
+O Cangaceiro é um binário nativo em Go — chat no terminal ou painel web no navegador.
+A memória pesquisável fica na **[Gaiola](https://github.com/romulano/gaiola)** (RAG) e o
+acesso aos modelos no **[arauto](https://github.com/romulano/arauto)**: dois serviços à
+parte que, no arranque, ele **confere, baixa do git e sobe sozinho** se faltarem
+(desligue com `CANGACEIRO_MANAGE_DEPS=0`).
 
 > ⚠️ **Uso exclusivamente autorizado.** Rode o Cangaceiro apenas contra sistemas que
 > são seus ou para os quais você tem autorização explícita e por escrito.
@@ -67,6 +70,13 @@ modelos locais via Ollama, OpenRouter e outros) sem mudar nada no Cangaceiro.
 # com o arauto rodando em http://127.0.0.1:8765/v1
 ARAUTO_TOKEN=<seu-token> ./cangaceiro -serve -auto -scope 10.0.0.0/24
 ```
+
+No arranque (só na base padrão `data-tasks/`), o Cangaceiro confere a saúde do arauto
+(`…:8765/healthz`) e da Gaiola (`GAIOLA_URL`) e, se faltarem, **clona do git e sobe**
+cada um — arauto primeiro (`./iniciar.sh fundo`), depois a Gaiola (`make subir`). Com
+os dois no ar, é no-op. Pule as pastas com `CANGACEIRO_ARAUTO_DIR`/`CANGACEIRO_GAIOLA_DIR`,
+faça o preparo pesado da Gaiola com `CANGACEIRO_DEPS_FULLSETUP=1`, ou desligue tudo com
+`CANGACEIRO_MANAGE_DEPS=0`.
 
 ## Começando
 

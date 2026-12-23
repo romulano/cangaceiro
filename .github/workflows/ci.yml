@@ -1,0 +1,38 @@
+name: CI
+
+# Roda os testes a cada push e PR, para não dependerem de alguém lembrar (4.9).
+# O arsenal (programas/) é excluído: cada programa é quase-independente e um deles
+# (redisaudit) é um esqueleto que quebra `go build ./...` de propósito.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: build + testes (núcleo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Lista de pacotes do núcleo (sem o arsenal programas/)
+        id: pkgs
+        run: echo "list=$(go list ./... | grep -v '/programas/' | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+
+      - name: go vet
+        run: go vet ${{ steps.pkgs.outputs.list }}
+
+      - name: Build do binário principal
+        run: go build ./cmd/cangaceiro
+
+      - name: Testes
+        run: go test -count=1 ${{ steps.pkgs.outputs.list }}

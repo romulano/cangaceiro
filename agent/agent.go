@@ -24,6 +24,9 @@ type Agent struct {
 	// Shield embrulha e higieniza a saída influenciável pelo alvo antes de
 	// ela virar mensagem para o LLM (anti prompt-injection). nil = desligado.
 	Shield *shield.Shield
+	// CompactK: limiar (tokens estimados) acima do qual o histórico é RESUMIDO
+	// por uma chamada ao LLM antes do próximo passo (4.10). 0 = desligado.
+	CompactK int
 
 	history     []llm.Message
 	badToolJSON int
@@ -101,6 +104,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 			a.notef("  \033[33m⚠ orçamento de %d passos no fim — concluindo o teste em andamento (folga %d).\033[0m\n", maxSteps, grace)
 			a.history = append(a.history, llm.Message{Role: "user", Content: lastCallMsg})
 		}
+		a.maybeCompact(ctx)
 		msg, finish, err := a.LLM.Chat(ctx, a.messages(), a.Tools.Specs())
 		if err != nil {
 			return "", err

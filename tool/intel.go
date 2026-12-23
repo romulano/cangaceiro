@@ -16,7 +16,7 @@ func NewIntelSearch(store *intel.Store) *IntelSearch { return &IntelSearch{store
 func (t *IntelSearch) Name() string { return "intel_search" }
 
 func (t *IntelSearch) Description() string {
-	return "Busca na base LOCAL de inteligência do cangaceiro (avisos de CVE e exploits das fontes cadastradas pelo usuário, atualizadas periodicamente). Use para checar se uma tecnologia/versão/produto detectado tem CVE/exploit conhecido nas fontes curadas. Lembre: um casamento aqui é PISTA, confirme disparando no alvo."
+	return "Busca na base de inteligência do cangaceiro (avisos de CVE e exploits das fontes cadastradas pelo usuário, atualizadas periodicamente), por significado e por termo exato. Use para checar se uma tecnologia/versão/produto detectado tem CVE/exploit conhecido nas fontes curadas. Lembre: um casamento aqui é PISTA, confirme disparando no alvo."
 }
 
 func (t *IntelSearch) Schema() json.RawMessage {
@@ -30,7 +30,7 @@ func (t *IntelSearch) Schema() json.RawMessage {
 }`)
 }
 
-func (t *IntelSearch) Run(_ context.Context, raw json.RawMessage) (string, error) {
+func (t *IntelSearch) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	var in struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
@@ -47,13 +47,13 @@ func (t *IntelSearch) Run(_ context.Context, raw json.RawMessage) (string, error
 	if t.store == nil {
 		return "base de inteligência indisponível", nil
 	}
-	items := t.store.Search(in.Query, in.Limit)
+	items := t.store.Buscar(ctx, in.Query, in.Limit)
 	if len(items) == 0 {
 		ns, ni := t.store.Counts()
-		return fmt.Sprintf("nenhum item na base local para %q (base: %d fontes, %d itens). Considere web_search para a internet aberta.", in.Query, ns, ni), nil
+		return fmt.Sprintf("nenhum item na base de inteligência para %q (base: %d fontes, %d itens). Considere web_search para a internet aberta.", in.Query, ns, ni), nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d resultado(s) na base local para %q:\n", len(items), in.Query)
+	fmt.Fprintf(&b, "%d resultado(s) na base de inteligência para %q:\n", len(items), in.Query)
 	for i, it := range items {
 		fmt.Fprintf(&b, "\n%d. %s\n", i+1, it.Title)
 		if len(it.CVEs) > 0 {

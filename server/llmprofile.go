@@ -14,6 +14,7 @@ func ClientFromProfile(p store.LLMProfile) *llm.Client {
 		c.MaxTokens = p.MaxTokens
 	}
 	c.Effort = p.Effort
+	c.ContextK = p.ContextK
 	c.Name = p.Name
 	return c
 }

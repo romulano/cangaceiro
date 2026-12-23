@@ -30,6 +30,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"cangaceiro/safeenv"
 )
 
 // Manager guarda as sessões ativas por nome.
@@ -102,7 +104,7 @@ func (m *Manager) Start(name, command string) (*Session, error) {
 		cmd = exec.Command("bash", "-c", command)
 	}
 	cmd.Dir = m.WorkDir
-	cmd.Env = append(os.Environ(), m.Env...)
+	cmd.Env = safeenv.With(m.Env)
 	cmd.Stdout = pw
 	cmd.Stderr = pw
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

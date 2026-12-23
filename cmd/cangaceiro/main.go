@@ -32,11 +32,13 @@ import (
 	"cangaceiro/mcp"
 	"cangaceiro/netctl"
 	"cangaceiro/proxy"
+	"cangaceiro/rag"
 	"cangaceiro/report"
 	"cangaceiro/roe"
 	"cangaceiro/sandbox"
 	"cangaceiro/scope"
 	"cangaceiro/server"
+	"cangaceiro/services"
 	"cangaceiro/session"
 	"cangaceiro/shield"
 	"cangaceiro/store"
@@ -96,6 +98,12 @@ func loadConfig() {
 
 const dataPadrao = "data-tasks"
 
+func mesmaPasta(a, b string) bool {
+	fa, ea := os.Stat(a)
+	fb, eb := os.Stat(b)
+	return ea == nil && eb == nil && os.SameFile(fa, fb)
+}
+
 func defaultDataDir() string {
 	var bases []string
 	if exe, err := os.Executable(); err == nil {
@@ -151,6 +159,7 @@ func main() {
 		scopeFlag   = flag.String("scope", env("CANGACEIRO_SCOPE", ""), "alvos autorizados, separados por vírgula (ex.: 127.0.0.1,10.0.0.0/24,exemplo.com)")
 		autoApprove = flag.Bool("auto", env("CANGACEIRO_AUTOAPROVAR", "0") == "1", "aprovar toda ferramenta sem perguntar (só em laboratório fechado)")
 		maxSteps    = flag.Int("max-steps", atoiDefault(env("CANGACEIRO_MAX_PASSOS", "24"), 24), "máximo de passos por turno")
+		compactK    = flag.Int("compact-k", atoiDefault(env("CANGACEIRO_COMPACT_K", "0"), 0), "limiar (tokens estimados) p/ RESUMIR o histórico do worker via LLM antes do próximo passo (0 = desligado; vale só a truncagem por context_k)")
 		serve       = flag.Bool("serve", false, "roda como servidor HTTP (API + UI) em vez do chat no terminal")
 		addr        = flag.String("addr", env("CANGACEIRO_ADDR", "127.0.0.1:8799"), "endereço do servidor HTTP (com -serve)")
 		workers     = flag.Int("workers", atoiDefault(env("CANGACEIRO_WORKERS", "3"), 3), "workers em paralelo por rodada numa missão")
@@ -158,7 +167,7 @@ func main() {
 		intelEvery  = flag.String("intel-refresh", env("CANGACEIRO_INTEL_REFRESH", "6h"), "intervalo de atualização das fontes de inteligência (ex.: 6h, 30m; 0 = desligado)")
 		h1Every     = flag.String("h1-refresh", env("CANGACEIRO_H1_REFRESH", "24h"), "intervalo de atualização da base de conhecimento pela HackerOne (ex.: 24h; 0 = desligado)")
 		webToken    = flag.String("web-token", env("CANGACEIRO_WEB_TOKEN", ""), "token de acesso à UI/API (com -serve); vazio = gerado automaticamente")
-		modDir      = flag.String("mod-dir", env("CANGACEIRO_MOD_DIR", "/run/media/ubuntu/externo/backup/cangaceiro"), "raiz do código que a aba Modificador pode alterar e buildar")
+		modDir      = flag.String("mod-dir", env("CANGACEIRO_MOD_DIR", "."), "raiz do código que a aba Modificador pode alterar e buildar; defina CANGACEIRO_MOD_DIR no .env (default: diretório atual)")
 		hostsCtf    = flag.String("hosts-ctfhost", env("CANGACEIRO_HOSTS_CTFHOST", "./programas/ctfHost/ctfHost"), "caminho do helper setuid 'ctfHost' (edita /etc/hosts sem senha); vazio desliga a ferramenta etc_hosts")
 		oobAddr     = flag.String("oob-addr", env("CANGACEIRO_OOB_ADDR", "127.0.0.1"), "interface onde o coletor fora-de-banda (oob_url/oob_poll) escuta; deve ser alcançável pelo alvo (num lab Docker, o gateway host, ex. 172.17.0.1)")
 		shieldMode  = flag.String("shield", env("CANGACEIRO_SHIELD", "block"), "escudo anti prompt-injection da saída do alvo: block (censura trechos suspeitos) | mark (só avisa) | off")
@@ -257,8 +266,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "não abri a base de conhecimento:", err)
 		os.Exit(1)
 	}
-	seedKnowledge(knowledgeStore)
-
 	experienceStore, err := store.OpenExperience(db, filepath.Join(*dataDir, "experience.jsonl"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "não abri a base de experiência:", err)
@@ -270,6 +277,54 @@ func main() {
 		fmt.Fprintln(os.Stderr, "não abri as integrações:", err)
 		os.Exit(1)
 	}
+
+	// Integração obrigatória (4.7/4.12): o próprio Cangaceiro baixa do git e sobe a
+	// Gaiola (memória) e o arauto (modelos) se não estiverem no ar. Só na base
+	// padrão — uma instância de teste (-data próprio) não mexe nos serviços reais.
+	if mesmaPasta(*dataDir, defaultDataDir()) {
+		manageDeps(*baseURL, env("GAIOLA_URL", "http://127.0.0.1:8080"))
+	}
+
+	// O token sai do ambiente do processo: bash, sessões e programas do agente herdam
+	// o ambiente, e com ele leriam (ou apagariam) a memória de outras missões.
+	gaiolaTok := env("GAIOLA_TOKEN", "")
+	os.Unsetenv("GAIOLA_TOKEN")
+	var gaiola *rag.Gaiola
+	pendente := filepath.Join(*dataDir, "gaiola-pendente.jsonl")
+	switch {
+	case !mesmaPasta(*dataDir, defaultDataDir()):
+		// A coleção pertence a UMA base; outra (-data de teste) escreveria por cima.
+		fmt.Fprintln(os.Stderr, "gaiola: desligada — base de dados não é a padrão; tudo local")
+	case gaiolaTok == "":
+		if _, err := os.Stat(pendente); err == nil {
+			fmt.Fprintln(os.Stderr, "o conhecimento desta base vive na Gaiola: defina GAIOLA_TOKEN (e GAIOLA_URL)")
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "gaiola: desligada — sem GAIOLA_TOKEN; tudo local")
+	default:
+		url := env("GAIOLA_URL", "http://127.0.0.1:8080")
+		gaiola = rag.Nova(url, gaiolaTok, pendente, rag.Fontes{
+			Conhecimento: knowledgeStore, Experiencia: experienceStore, Inteligencia: intelStore, Missoes: st, Tarefas: taskStore,
+		}, os.Stderr)
+		gaiola.AoMigrar = func() error {
+			dir := filepath.Join(*dataDir, "backup-pre-gaiola", time.Now().Format("20060102-150405"))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return err
+			}
+			if err := store.ArquivarLocal(db, filepath.Join(dir, "cangaceiro.db")); err != nil {
+				return err
+			}
+			return intelStore.ArquivarLocal(dir)
+		}
+		if err := gaiola.Abrir(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, "não abri a Gaiola em "+url+", onde vive o conhecimento:", err)
+			os.Exit(1)
+		}
+		gctx, gstop := context.WithCancel(context.Background())
+		defer gstop()
+		go gaiola.Rodar(gctx)
+	}
+	seedKnowledge(knowledgeStore)
 
 	settingsStore, err := store.OpenSettings(filepath.Join(*dataDir, "settings.json"))
 	if err != nil {
@@ -335,6 +390,7 @@ func main() {
 	reg.Add(&tool.TrafficGet{Store: st})
 	reg.Add(&tool.RecordFact{Store: st})
 	reg.Add(&tool.RecordFinding{Store: st})
+	reg.Add(&tool.MissionSearch{Store: st})
 	reg.Add(&tool.RecordCapability{Store: st})
 	oobMgr := &tool.OOB{Addr: *oobAddr}
 	reg.Add(&tool.OOBUrl{M: oobMgr})
@@ -430,6 +486,9 @@ func main() {
 			return a == "s" || a == "sim" || a == "y"
 		},
 	}
+	// O proxy recebe o MESMO retrato de escopo do portão, para marcar (modo
+	// padrão) ou bloquear (CANGACEIRO_PROXY_SCOPE=enforce) tráfego fora do alvo.
+	px.SetScope(g.Scope)
 
 	// Regras de Engajamento (RoE): arquivo explícito, ou roe.json ao lado da base / na pasta atual.
 	roeDesc := ""
@@ -484,8 +543,8 @@ func main() {
 		runServer(*addr, proxyURL, token, &scopeDesc, *autoApprove, &serverDeps{
 			client: client, reg: reg, g: g, st: st, hub: hub, intel: intelStore,
 			tasks: taskStore, profiles: profileStore, settings: settingsStore,
-			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, experience: experienceStore, plugins: pluginStore, integrations: integrationHub, experienceTool: experienceTool, forge: forgeTool, shield: shd, brk: brk, roeDesc: roeDesc, progsDir: absProgs,
-			baseURL: *baseURL, maxSteps: *maxSteps, workers: *workers, rounds: *rounds,
+			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, experience: experienceStore, gaiola: gaiola, gaiolaTok: gaiolaTok, plugins: pluginStore, integrations: integrationHub, experienceTool: experienceTool, forge: forgeTool, shield: shd, brk: brk, roeDesc: roeDesc, progsDir: absProgs,
+			baseURL: *baseURL, maxSteps: *maxSteps, workers: *workers, rounds: *rounds, compactK: *compactK,
 			intelEvery: parseDurDefault(*intelEvery, 6*time.Hour),
 			h1Every:    parseDurDefault(*h1Every, 24*time.Hour),
 			modDir:     *modDir,
@@ -569,6 +628,7 @@ func main() {
 				denyGateway(sc, gw, entries)
 			}
 			g.Scope = sc
+			px.SetScope(sc)
 			scopeDesc = rest
 			fmt.Printf("Escopo definido: %s\n", scopeDesc)
 			continue
@@ -586,7 +646,7 @@ func main() {
 				LLM: client, Tools: reg, Guard: g, Store: st,
 				ScopeDesc: scopeDesc, Out: os.Stdout, MaxRounds: *rounds, WorkerSteps: *maxSteps, Workers: *workers,
 				Skills: skillStore, Knowledge: knowledgeStore, Plugins: pluginStore,
-				Shield: shd, RoE: roeDesc,
+				Shield: shd, RoE: roeDesc, CompactK: *compactK,
 			}
 			if err := mission.Run(ctx, goal); err != nil {
 				if ctx.Err() != nil {
@@ -677,6 +737,53 @@ func loadRoE(explicit, dataDir string) *roe.RoE {
 	return nil
 }
 
+// manageDeps sobe as dependências externas a partir do git (4.7/4.12), de forma
+// best-effort: cada falha é registrada, mas NÃO derruba o arranque — o fluxo
+// segue para a abertura normal da Gaiola. O arauto vem primeiro (sem ele não há
+// missão). A preparação pesada da Gaiola (build de imagens + modelo) só roda com
+// CANGACEIRO_DEPS_FULLSETUP=1; sem isso, um clone novo só tenta `make subir` e,
+// se faltar preparo, orienta o operador. Desligue tudo com CANGACEIRO_MANAGE_DEPS=0.
+func manageDeps(baseURL, gaiolaURL string) {
+	if env("CANGACEIRO_MANAGE_DEPS", "1") == "0" {
+		return
+	}
+	ctx := context.Background()
+	run := services.DefaultRunner()
+	arautoDir := env("CANGACEIRO_ARAUTO_DIR", "../arauto")
+	gaiolaDir := env("CANGACEIRO_GAIOLA_DIR", "../gaiola")
+
+	if err := services.Ensure(ctx, services.Service{
+		Name: "arauto", Dir: arautoDir, CloneURL: "https://github.com/romulano/arauto",
+		Health: arautoHealthURL(baseURL), Start: "./iniciar.sh fundo",
+		StartFor: 2 * time.Minute, Ready: 30 * time.Second,
+		Hint: "suba à mão: cd " + arautoDir + " && ./iniciar.sh fundo",
+	}, os.Stderr, run, services.DefaultHealth); err != nil {
+		fmt.Fprintln(os.Stderr, "[deps] arauto:", err)
+	}
+
+	gi := services.Service{
+		Name: "gaiola", Dir: gaiolaDir, CloneURL: "https://github.com/romulano/gaiola",
+		Health: gaiolaURL, Start: "make subir",
+		StartFor: 3 * time.Minute, Ready: 90 * time.Second,
+		Hint: "prepare à mão (ver gaiola/MANUAL.md): make configurar && make imagens && make modelo && make subir",
+	}
+	if env("CANGACEIRO_DEPS_FULLSETUP", "0") == "1" {
+		gi.Setup = []string{"make configurar", "make auditar-imagens", "make imagens", "make modelo", "make subir"}
+		gi.SetupFor = 45 * time.Minute
+	}
+	if err := services.Ensure(ctx, gi, os.Stderr, run, services.DefaultHealth); err != nil {
+		fmt.Fprintln(os.Stderr, "[deps] gaiola:", err)
+	}
+}
+
+// arautoHealthURL deriva o /healthz do endpoint OpenAI (…:8765/v1 → …:8765/healthz).
+func arautoHealthURL(baseURL string) string {
+	if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
+		return u.Scheme + "://" + u.Host + "/healthz"
+	}
+	return "http://127.0.0.1:8765/healthz"
+}
+
 func proxyEnv(proxyURL, caCert string) []string {
 	if proxyURL == "" {
 		return nil
@@ -715,6 +822,8 @@ type serverDeps struct {
 	skills         *store.SkillStore
 	knowledge      *store.KnowledgeStore
 	experience     *store.ExperienceStore
+	gaiola         *rag.Gaiola
+	gaiolaTok      string
 	plugins        *store.PluginStore
 	integrations   *integ.Hub
 	experienceTool *tool.Experience
@@ -730,6 +839,7 @@ type serverDeps struct {
 	maxSteps       int
 	workers        int
 	rounds         int
+	compactK       int
 	intelEvery     time.Duration
 	h1Every        time.Duration
 }
@@ -778,11 +888,11 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 	srv := &server.Server{
 		Store: d.st, Hub: d.hub, Token: token, Intel: d.intel, Notes: noteBox,
 		Tasks: d.tasks, Profiles: d.profiles, Client: d.client, Settings: d.settings,
-		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Experience: d.experience, Plugins: d.plugins, Integrations: d.integrations, ProgsDir: d.progsDir,
+		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Experience: d.experience, Gaiola: d.gaiola, Plugins: d.plugins, Integrations: d.integrations, ProgsDir: d.progsDir,
 		Scope: getScope,
 		Mod: &server.Modifier{
 			ProjectDir: d.modDir, DataDir: d.dataDir, ExePath: selfExePath(),
-			Profiles: d.profiles, Fallback: d.client, Broker: d.brk,
+			Profiles: d.profiles, Fallback: d.client, Broker: d.brk, Env: []string{"GAIOLA_TOKEN=" + d.gaiolaTok},
 		},
 		AddScope: func(entry string) (string, error) {
 			sc := d.g.Scope
@@ -875,7 +985,12 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 			prevScope := d.g.Scope
 			prevDesc := getScope()
 			prevAutoScope := d.g.AutoScopeVhosts
-			defer func() { d.g.Scope = prevScope; setScope(prevDesc); d.g.AutoScopeVhosts = prevAutoScope }()
+			defer func() {
+				d.g.Scope = prevScope
+				d.px.SetScope(prevScope)
+				setScope(prevDesc)
+				d.g.AutoScopeVhosts = prevAutoScope
+			}()
 			d.g.AutoScopeVhosts = t.AutoScopeVhosts
 			if len(t.Scope) > 0 {
 				d.g.Scope = scope.Parse(t.Scope)
@@ -894,6 +1009,9 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 					d.g.Scope.Exclude(e)
 				}
 			}
+			// O proxy passa a usar o escopo FINAL da tarefa (já com exclusões),
+			// para marcar/bloquear tráfego fora do alvo enquanto a missão roda.
+			d.px.SetScope(d.g.Scope)
 			rounds, steps, workers := d.rounds, d.maxSteps, d.workers
 			if t.Rounds != 0 {
 				rounds = t.Rounds
@@ -928,6 +1046,7 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 				Restrictions: t.Restrictions,
 				Shield:       d.shield,
 				RoE:          d.roeDesc,
+				CompactK:     d.compactK,
 			}
 			if t.UsageLimitPct > 0 {
 				m.Usage = usageBudgetForTask(d.tasks, t, profile, d.client)
@@ -1109,6 +1228,23 @@ func workerChatterForTask(ps *store.ProfileStore, failover bool, out io.Writer) 
 	return chatterForRole(ps, nil, nil, failover, out, "worker")
 }
 
+// orderPoolByRole põe à frente (estável) os perfis cujo papel casa EXATAMENTE com
+// `role`, preservando a ordem relativa dos demais (4.10).
+func orderPoolByRole(pool []store.LLMProfile, role string) []store.LLMProfile {
+	if len(pool) < 2 {
+		return pool
+	}
+	var exact, other []store.LLMProfile
+	for _, p := range pool {
+		if p.Role == role {
+			exact = append(exact, p)
+		} else {
+			other = append(other, p)
+		}
+	}
+	return append(exact, other...)
+}
+
 func chatterForRole(ps *store.ProfileStore, chosen *store.LLMProfile, fallback *llm.Client, failover bool, out io.Writer, role string) llm.Chatter {
 	build := server.ClientFromProfile
 	wrap := func(p store.LLMProfile, base llm.Chatter) llm.Chatter {
@@ -1134,6 +1270,10 @@ func chatterForRole(ps *store.ProfileStore, chosen *store.LLMProfile, fallback *
 			}
 		}
 	}
+	// Preferência pelo PAPEL EXATO (4.10): um perfil role:"worker" dedicado deve
+	// vir à frente de um "both"/"" ao escolher o chatter do worker — senão pool[0]
+	// pega o perfil geral (caro) e o worker barato cadastrado depois é ignorado.
+	pool = orderPoolByRole(pool, role)
 	if len(pool) == 0 {
 		if role == "worker" {
 			return nil
@@ -1920,7 +2060,7 @@ func handleIntel(is *intel.Store, q string) {
 		printIntelItems(items)
 		return
 	}
-	printIntelItems(is.Search(q, 15))
+	printIntelItems(is.Buscar(context.Background(), q, 15))
 }
 
 func printIntelItems(items []intel.Item) {

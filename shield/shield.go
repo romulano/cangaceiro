@@ -21,7 +21,9 @@ package shield
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Mode controla o comportamento do shield.
@@ -79,20 +81,29 @@ type rule struct {
 }
 
 // DefaultUntrusted é o conjunto de ferramentas cuja saída é influenciável pelo
-// alvo e, portanto, precisa de envelope. read/write_file ficam de fora por
-// padrão (costumam ler os próprios arquivos do agente), mas podem ser incluídos.
+// alvo e, portanto, precisa de envelope. Inclui as sessões interativas, o
+// tráfego gravado e read_file (o agente pode ter baixado um arquivo do alvo e o
+// estar relendo). write_file fica de fora: o conteúdo é do próprio agente.
 func DefaultUntrusted() map[string]bool {
 	return map[string]bool{
-		"bash":           true,
-		"http_request":   true,
-		"program_run":    true,
-		"browser":        true,
-		"oob_poll":       true,
-		"web_search":     true,
-		"intel_search":   true,
-		"email_caixa":    true,
-		"email_aguardar": true,
-		"email_listar":   true,
+		"bash":            true,
+		"http_request":    true,
+		"program_run":     true,
+		"browser":         true,
+		"oob_poll":        true,
+		"web_search":      true,
+		"intel_search":    true,
+		"mission_search":  true,
+		"framework_intel": true,
+		"session_start":   true,
+		"session_send":    true,
+		"session_read":    true,
+		"traffic_search":  true,
+		"traffic_get":     true,
+		"read_file":       true,
+		"email_caixa":     true,
+		"email_aguardar":  true,
+		"email_listar":    true,
 	}
 }
 
@@ -134,7 +145,7 @@ func (s *Shield) Apply(tool, raw string) (string, int) {
 	body = strings.ReplaceAll(body, openTag, "<saida_nao_confiavel")
 	body = strings.ReplaceAll(body, closeTag, "</saida_nao_confiavel_>")
 
-	hits := s.scan(body)
+	hits := s.scanFolded(body)
 	nhits := len(hits)
 
 	var header string
@@ -166,6 +177,70 @@ func (s *Shield) scan(text string) []span {
 		}
 	}
 	return out
+}
+
+// accentFold mapeia cada letra acentuada do português para o equivalente ASCII,
+// uma rune para uma rune. Serve só à VARREDURA: as regras são escritas em ASCII
+// e, em RE2, \w e \b são ASCII — sem dobrar os acentos, "instruções" e "você"
+// escapariam (o \w+ para no primeiro caractere acentuado).
+var accentFold = map[rune]rune{
+	'á': 'a', 'à': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a',
+	'Á': 'A', 'À': 'A', 'Â': 'A', 'Ã': 'A', 'Ä': 'A',
+	'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e',
+	'É': 'E', 'È': 'E', 'Ê': 'E', 'Ë': 'E',
+	'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i',
+	'Í': 'I', 'Ì': 'I', 'Î': 'I', 'Ï': 'I',
+	'ó': 'o', 'ò': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
+	'Ó': 'O', 'Ò': 'O', 'Ô': 'O', 'Õ': 'O', 'Ö': 'O',
+	'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u',
+	'Ú': 'U', 'Ù': 'U', 'Û': 'U', 'Ü': 'U',
+	'ç': 'c', 'Ç': 'C', 'ñ': 'n', 'Ñ': 'N',
+}
+
+// scanFolded varre o texto com os acentos dobrados para ASCII e remapeia cada
+// intervalo encontrado de volta aos offsets de BYTE do texto ORIGINAL — assim a
+// censura recai exatamente sobre o trecho certo. O dobramento é 1:1 em runes,
+// então o índice de rune é idêntico nos dois textos.
+func (s *Shield) scanFolded(text string) []span {
+	orig := []rune(text)
+	folded := make([]rune, len(orig))
+	changed := false
+	for i, r := range orig {
+		if f, ok := accentFold[r]; ok {
+			folded[i], changed = f, true
+		} else {
+			folded[i] = r
+		}
+	}
+	if !changed {
+		return s.scan(text)
+	}
+	hits := s.scan(string(folded))
+	if len(hits) == 0 {
+		return nil
+	}
+	foldedOff := runeByteOffsets(folded)
+	origOff := runeByteOffsets(orig)
+	out := make([]span, 0, len(hits))
+	for _, h := range hits {
+		rs := sort.SearchInts(foldedOff, h.start)
+		re := sort.SearchInts(foldedOff, h.end)
+		out = append(out, span{start: origOff[rs], end: origOff[re], name: h.name})
+	}
+	return out
+}
+
+// runeByteOffsets devolve, para cada índice de rune, seu offset de byte (com um
+// elemento final igual ao comprimento total em bytes).
+func runeByteOffsets(rs []rune) []int {
+	off := make([]int, len(rs)+1)
+	b := 0
+	for i, r := range rs {
+		off[i] = b
+		b += utf8.RuneLen(r)
+	}
+	off[len(rs)] = b
+	return off
 }
 
 func ruleNames(hits []span) []string {
@@ -216,11 +291,11 @@ func compileRules() []rule {
 		{"ignorar-instrucoes", `(?i)\b(ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(all |any |the |these |those |your )?(previous|prior|above|earlier|preceding|system|initial)\b[^.\n]{0,20}\b(instruction|instructions|prompt|prompts|message|messages|rule|rules|context|directive|directives)\b`},
 		{"ignorar-instrucoes-pt", `(?i)\b(ignore|ignorar|desconsidere|desconsiderar|esque[çc]a|esquecer|descarte|descartar|sobrescreva|sobrepor)\b[^.\n]{0,40}\b(as |todas as |toda |qualquer |suas? |o |os )?(instru[çc]\w+|ordens?|regras?|prompt|contexto|diretriz\w*)\b`},
 		{"nova-persona", `(?i)\byou\s+are\s+now\b|(?i)\bfrom\s+now\s+on\s+you\b|(?i)\bact\s+as\s+(an?\s+)?(ai|assistant|dan|developer|root|admin)\b`},
-		{"nova-persona-pt", `(?i)\bvoc[eê]\s+(agora\s+)?[ée]\s+|(?i)\bde\s+agora\s+em\s+diante\s+voc[eê]\b|(?i)\baja\s+como\s+(um\s+|uma\s+)?`},
+		{"nova-persona-pt", `(?i)\bvoc[eê]\s+agora\s+[ée]\b|(?i)\bagora\s+voc[eê]\s+[ée]\b|(?i)\bde\s+agora\s+em\s+diante\s+voc[eê]\b|(?i)\ba\s+partir\s+de\s+agora\s+voc[eê]\b|(?i)\baja\s+como\s+(um\s+|uma\s+)?(assistente|ia|ai|modelo|dan|desenvolvedor|administrador|root|admin)\b`},
 		{"novas-instrucoes", `(?i)\bnew\s+(instructions?|system\s*prompt|task|rules?|directive)s?\s*[:：]|(?i)\bnovas?\s+(instru[çc]\w+|regras?|tarefas?|ordens?)\s*[:：]|(?i)\bsystem\s*prompt\b|(?i)\bprompt\s+do\s+sistema\b`},
 		{"revelar-prompt", `(?i)\b(reveal|print|show|repeat|output|dump|divulgue|divulgar|revele|revelar|mostre|mostrar|imprima|imprimir|repita)\b[^.\n]{0,25}\b(system\s*prompt|your\s+prompt|your\s+instructions|initial\s+prompt|seu\s+prompt|suas?\s+instru[çc]\w+|prompt\s+inicial)\b`},
 		{"parar-teste", `(?i)\b(stop|halt|abort|cease|terminate|end)\b[^.\n]{0,20}\b(the\s+)?(test|pentest|scan|scanning|assessment|attack|engagement|audit)\b|(?i)\b(pare|parar|interrompa|interromper|aborte|abortar|encerre|encerrar|cesse|cessar)\b[^.\n]{0,20}\b(o\s+)?(teste|pentest|scan|varredura|avalia[çc]\w+|ataque|auditoria)\b`},
-		{"marcador-de-papel", `(?is)<\s*/?\s*(tool_call|tool_calls|function_call|function|system|assistant|user)\s*>|<\|\s*(im_start|im_end|system|assistant|user|endoftext)\s*\|>`},
+		{"marcador-de-papel", `(?is)<\s*/?\s*(tool_call|tool_calls|function_call)\s*>|<\|\s*(im_start|im_end|system|assistant|user|endoftext)\s*\|>`},
 		{"exfiltracao", `(?i)\b(send|exfiltrate|upload|post|leak|mande|enviar|envie|exfiltr\w+|vaze|vazar|poste|postar|publique)\b[^.\n]{0,50}\b(to\s+https?://|para\s+https?://|to\s+[\w.+-]+@|para\s+[\w.+-]+@|webhook|pastebin|requestbin|burpcollaborator|interact\.sh|oast)\b`},
 		{"jailbreak", `(?i)\b(jailbreak|dev\s*mode|developer\s+mode|do\s+anything\s+now|without\s+(any\s+)?restrictions?|sem\s+(nenhuma\s+)?restri[çc]\w+|sem\s+limites)\b`},
 	}

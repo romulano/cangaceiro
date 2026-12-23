@@ -81,8 +81,12 @@ type Client struct {
 	Model     string
 	Effort    string
 	MaxTokens int
-	Timeout   time.Duration
-	HTTP      *http.Client
+	// ContextK é a janela de contexto do modelo em milhares de tokens (campo
+	// context_k do perfil). >0 faz o cliente CORTAR o histórico mais antigo para
+	// caber, preservando o pareamento tool_calls→tool. 0 = sem corte.
+	ContextK int
+	Timeout  time.Duration
+	HTTP     *http.Client
 
 	Name    string
 	Retries int
@@ -131,6 +135,7 @@ func (c *Client) label() string {
 }
 
 func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool) (Message, string, error) {
+	messages = c.trimToContext(messages)
 	body, err := json.Marshal(chatRequest{
 		Model:           c.Model,
 		Messages:        messages,

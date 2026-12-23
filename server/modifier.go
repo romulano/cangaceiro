@@ -42,6 +42,9 @@ type Modifier struct {
 	// Broker: portão de política + auditoria para compilar, trocar o binário e
 	// reiniciar. nil = sem portão (comportamento legado).
 	Broker *broker.Broker
+	// Env: variáveis tiradas do ambiente do processo (segredos) que o binário
+	// reiniciado precisa receber de volta.
+	Env []string
 
 	mu       sync.Mutex
 	loaded   bool
@@ -321,7 +324,7 @@ func (s *Server) handleModRestart(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		time.Sleep(700 * time.Millisecond)
 		fmt.Println("[modificador] reiniciando com o novo binário:", m.ExePath)
-		err := syscall.Exec(m.ExePath, os.Args, os.Environ())
+		err := syscall.Exec(m.ExePath, os.Args, append(os.Environ(), m.Env...))
 		m.mu.Lock()
 		m.build.Log += "\n[reinício falhou] " + err.Error()
 		m.mu.Unlock()
@@ -893,21 +896,27 @@ func (m *Modifier) runGo(ctx context.Context, timeout time.Duration, script stri
 	defer cancel()
 	cache, _ := filepath.Abs(filepath.Join(m.DataDir, "modificador", "gocache"))
 	_ = os.MkdirAll(cache, 0o755)
+	// GOPATH PERSISTENTE: o projeto depende de modernc.org/sqlite (Go puro, sem
+	// cgo) e não tem vendor/. Com GOPATH efêmero + GOPROXY=off o build não achava
+	// a dependência e falhava sempre (4.7). Um GOPATH que sobrevive entre builds,
+	// com download de módulos liberado, resolve na primeira vez e fica em cache.
+	gopath, _ := filepath.Abs(filepath.Join(m.DataDir, "modificador", "gopath"))
+	_ = os.MkdirAll(gopath, 0o755)
 
 	var cmd *exec.Cmd
 	if goBin, err := exec.LookPath("go"); err == nil {
 		cmd = exec.CommandContext(ctx, "sh", "-c", script)
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(goBin)+":"+os.Getenv("PATH"),
-			"GOFLAGS=-buildvcs=false", "CGO_ENABLED=0", "GOPROXY=off", "GOCACHE="+cache)
+			"GOFLAGS=-buildvcs=false", "CGO_ENABLED=0", "GOCACHE="+cache, "GOPATH="+gopath)
 	} else if dockerBin, err := exec.LookPath("docker"); err == nil {
 		cmd = exec.CommandContext(ctx, dockerBin,
 			"run", "--rm",
 			"-v", root+":/src", "-w", "/src",
 			"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-			"-v", cache+":/gocache",
-			"-e", "GOCACHE=/gocache", "-e", "GOPATH=/tmp/gopath", "-e", "HOME=/tmp",
-			"-e", "GOFLAGS=-buildvcs=false", "-e", "CGO_ENABLED=0", "-e", "GOPROXY=off",
+			"-v", cache+":/gocache", "-v", gopath+":/gopath",
+			"-e", "GOCACHE=/gocache", "-e", "GOPATH=/gopath", "-e", "HOME=/tmp",
+			"-e", "GOFLAGS=-buildvcs=false", "-e", "CGO_ENABLED=0",
 			modGoImage, "sh", "-c", "export PATH=/usr/local/go/bin:$PATH; "+script)
 	} else {
 		return "", fmt.Errorf("sem toolchain Go: nem 'go' nem 'docker' no host")

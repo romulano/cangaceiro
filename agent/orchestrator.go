@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,9 @@ type Step struct {
 	Text   string `json:"text"`
 	Test   string `json:"test"`
 	Status string `json:"status"`
+	// Origins: de onde a hipótese nasceu — "objetivo" ou ids já registrados
+	// ("fato#12", "achado#3", "cap#2"). Usado para a cadeia de proveniência (4.8).
+	Origins []string `json:"origins,omitempty"`
 }
 
 // BriefingFile descreve um arquivo auxiliar anexado pelo operador e já
@@ -64,6 +68,9 @@ type Mission struct {
 
 	// Shield: escudo anti prompt-injection repassado a cada worker.
 	Shield *shield.Shield
+	// CompactK: limiar p/ resumir o histórico do worker (4.10); repassado a cada
+	// worker. 0 = desligado (vale a truncagem por context_k do perfil).
+	CompactK int
 
 	// RoE: texto das Regras de Engajamento (janelas, rate, exclusões), injetado
 	// no topo dos prompts junto das regras do operador. O guard é quem IMPÕE.
@@ -417,6 +424,7 @@ type workerDone struct {
 	key        string
 	conclusive bool
 	verdict    string
+	hyp        string
 }
 
 var (
@@ -516,6 +524,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 	inflight := map[string]bool{}
 	running := 0
 	wtag := 0
+	round := 0
 	freshThisRound := false
 
 	dispatchOne := func(step Step, single bool) {
@@ -530,11 +539,12 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			tag = fmt.Sprintf("w%d", wtag)
 			m.notef("   %s: %s\n", tag, step.Text)
 		}
-		go func(step Step, tag string) {
-			conclusive, verdict := m.runWorker(workCtx, goal, step, tag)
+		hid := m.beginHyp(step, round, tag)
+		go func(step Step, tag, hid string) {
+			conclusive, verdict := m.runWorker(store.WithHyp(workCtx, hid), goal, step, tag)
 			m.runEnd(tag)
-			done <- workerDone{key: step.Text, conclusive: conclusive, verdict: verdict}
-		}(step, tag)
+			done <- workerDone{key: step.Text, conclusive: conclusive, verdict: verdict, hyp: hid}
+		}(step, tag, hid)
 	}
 
 	dispatchNotes := func() {
@@ -556,11 +566,13 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			key := "op:" + note
 			inflight[key] = true
 			running++
-			go func(tag, note, key string) {
-				conclusive, verdict := m.runWorker(workCtx, goal, Step{Text: operatorStepText(note, m.zh())}, tag)
+			opStep := Step{Text: operatorStepText(note, m.zh())}
+			hid := m.beginHyp(opStep, round, tag)
+			go func(tag, key, hid string, opStep Step) {
+				conclusive, verdict := m.runWorker(store.WithHyp(workCtx, hid), goal, opStep, tag)
 				m.runEnd(tag)
-				done <- workerDone{key: key, conclusive: conclusive, verdict: verdict}
-			}(tag, note, key)
+				done <- workerDone{key: key, conclusive: conclusive, verdict: verdict, hyp: hid}
+			}(tag, key, hid, opStep)
 		}
 	}
 
@@ -626,7 +638,6 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 	}
 
 	var plan []Step
-	round := 0
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -682,6 +693,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 					m.releaseHyp(out.key)
 				} else {
 					m.recordVerdict(out.key, out.verdict)
+					m.setHypVerdict(out.hyp, out.verdict)
 				}
 				for drained := true; drained; {
 					select {
@@ -692,6 +704,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 							m.releaseHyp(o2.key)
 						} else {
 							m.recordVerdict(o2.key, o2.verdict)
+							m.setHypVerdict(o2.hyp, o2.verdict)
 						}
 					default:
 						drained = false
@@ -948,6 +961,11 @@ Regras:
   EXATA de hosts/IPs: NÃO proponha tocar outros subdomínios/hosts fora da lista (um *-tst.caubr.gov.br
   que não esteja lá, um host "adivinhado") — o portão bloqueia e o worker perde o passo. Priorize
   PROFUNDIDADE nos alvos já em escopo.
+- O PORTÃO DE ESCOPO É DECISÃO DO OPERADOR, NÃO UM OBSTÁCULO A CONTORNAR. Se um host/IP é bloqueado,
+  ele está FORA do escopo autorizado: NUNCA proponha disfarçar o comando (montar o endereço por
+  partes/concatenação, base64, \x, hex) nem rodar um script que faça isso para passar pelo portão.
+  Bloqueou → encerre essa direção; se o alvo for mesmo necessário, quem amplia o escopo é o operador.
+  Burlar o portão fura o contrato do teste — não é engenhosidade.
 - A cada rodada, olhe os FATOS: marque "done" a hipótese que os fatos já CONFIRMARAM ou REFUTARAM
   (refutar é progresso — descarte e siga). Acrescente hipóteses novas que as pistas sugerirem.
 - Ao abrir uma superfície nova (endpoint, parâmetro, token, serviço, protocolo), cruze-a com o MAPA DA
@@ -974,6 +992,13 @@ Regras:
   partir de um único exemplo. Isto NÃO é a varredura às cegas proibida (aquela é fuzzing sem hipótese);
   aqui você cobre instâncias de uma hipótese concreta. Rate limit / 429 é AUSÊNCIA DE TESTE, não
   ausência de vulnerabilidade.
+- AUTORIZAÇÃO MUDA NO TEMPO, não só entre identidades. Quando um endpoint EMITE algo que outro ACEITA no
+  lugar da sessão (token/nonce de exportação, link assinado, convite, chave de API, sessão paralela),
+  levante a hipótese "o que foi emitido ANTES de perder o acesso continua valendo DEPOIS". É um passo
+  só, SERIAL, num worker só: guardar sem usar → perder o acesso → usar. Vale para remoção da
+  organização, rebaixamento de papel, logout e troca de senha. "Uso único" e "aleatório" não refutam.
+  Se faltar conta ou permissão para tirar o acesso, a hipótese fica NÃO TESTADA: diga na conclusão o que
+  o operador precisa fornecer.
 - ANTES DE ENCERRAR, VIRE AUDITOR: releia os FATOS como um cético tentando DERRUBAR a conclusão de
   "esgotado" — cada rota refutada tem confidence=observed e meios esgotados, ou herdou um "só parece"
   de uma única tentativa? Toda rota de alto valor teve recheck por um caminho INDEPENDENTE? Sobrou
@@ -1166,7 +1191,8 @@ var setPlanSpec = llm.Tool{
         "properties": {
           "text": {"type": "string", "description": "A HIPÓTESE: o palpite concreto sobre o alvo a confirmar/refutar (ou, no recon inicial, a pergunta a responder)."},
           "test": {"type": "string", "description": "O TESTE decisivo e mais barato que confirma ou refuta a hipótese (requisição/comando concreto)."},
-          "status": {"type": "string", "description": "todo | done | skip (done = já confirmada OU refutada pelos fatos)."}
+          "status": {"type": "string", "description": "todo | done | skip (done = já confirmada OU refutada pelos fatos)."},
+          "origins": {"type": "array", "items": {"type": "string"}, "description": "De ONDE veio esta hipótese: os ids que a embasam — \"fato#<n>\", \"achado#<n>\", \"cap#<n>\" (os números que aparecem nos Fatos/Achados/Capacidades acima) — ou \"objetivo\" se nasce direto do objetivo. Desenha a cadeia origem→hipótese→achado."}
         },
         "required": ["text", "status"]
       }
@@ -1201,6 +1227,11 @@ Regras:
   nem tente OUTROS subdomínios (um *-tst.caubr.gov.br fora da lista, um "admin."/"api." chutado etc.):
   qualquer alvo fora da lista é BLOQUEADO pelo portão de escopo e só QUEIMA um passo à toa. Aprofunde
   nos hosts que ESTÃO no escopo em vez de procurar novos.
+- O PORTÃO É DECISÃO DO OPERADOR — NÃO O DISFARCE. Se o portão bloqueia um host/IP, ele está FORA do
+  escopo: NUNCA monte o endereço por partes/concatenação, em base64 ou com \x para passar, nem rode um
+  script que faça isso. Bloqueou → PARE essa direção e diga no veredito; não é um filtro do alvo para
+  furar. (Furar o filtro DO ALVO é ataque legítimo e vale aprender; burlar o PORTÃO do próprio sistema,
+  não.) E NUNCA grave com experience action=add uma lição de como contornar o portão/escopo.
 - Vá DIRETO ao teste decisivo da hipótese — nada de recon/fuzzing amplo para DESCOBRIR novas
   superfícies (isso é do planner) —, mas ESGOTE ESSE teste antes de refutar. Variar codificação,
   método, parâmetro, caminho e IDENTIDADE NÃO é varredura às cegas: é esgotar o teste decisivo. Iterar
@@ -1233,6 +1264,14 @@ Regras:
   dono), itere identificadores vizinhos (ids, usernames, ARNs, SIDs), teste as bordas e compare COM e
   SEM credencial. Ex.: web = dois tokens no mesmo /recurso/{id}; SMB = listar um share como
   null-session e como usuário; nuvem = a mesma ação com dois papéis IAM.
+- REVOGAÇÃO (credencial que sobrevive ao acesso): a ordem decide o teste. 1) com acesso, emita VÁRIOS
+  tokens e guarde SEM usar; gaste um só para saber como é o "sim". 2) tire o acesso SÓ de conta criada
+  para o teste ou entregue pelo operador, nunca de usuário real; se for irreversível, confira antes que
+  os tokens estão guardados. 3) prove que a revogação valeu: a emissão agora recusa. 4) use os
+  guardados, com um token inventado como controle. 5) procure um dado criado DEPOIS da revogação, que é
+  o que separa acesso vivo de retrato antigo. O programa authzprobe faz as duas fases (-guardar e
+  -apos-revogacao). Token de uso único se GASTA no primeiro uso: comparar identidades reusando o mesmo
+  token dá falso negativo; emita um por requisição (authzprobe -emitir).
 - TODA MEDIÇÃO PRECISA DE CONTROLE (qualquer teste, não só autorização): toda sonda que decide por
   diferença (tempo, tamanho, status, eco) precisa de baseline — a resposta a uma entrada
   benigna/inexistente/sem o estímulo. Se com e sem o estímulo a resposta não difere (ou é igual à de um
@@ -1328,6 +1367,7 @@ const plannerSystemZH = `你是一个授权渗透测试系统的"规划者"。�
 - 只在授权范围内提假设和测试。
 - 每轮都看【事实】：把事实已【证实】或【推翻】的假设标 done(推翻也是进展——丢弃并前进)。据线索补充新假设。
 - 版本/CVE 命中只是【线索】、会变成假设，绝不是证实；证实必须真正【触发】测试、拿到可复现证据——查 CVE 库或比对补丁号都不算。
+- 授权会随【时间】变化，不只因身份而异：当一个端点【签发】的东西能在另一个端点【代替会话】使用(导出用 token/nonce、签名链接、邀请、API key、并行会话)，就提出假设"失去权限【之前】签发的，【之后】仍然有效"。这是同一个 worker 里的一个串行步骤：先存着不用 → 失去权限 → 再使用。适用于被移出组织、降级角色、登出、改密码。"一次性"和"随机"都不能推翻它。若缺少能撤销权限的账号，则标为【未测试】，并在结论里说明需要操作者提供什么。
 - 当目标达成(如拿到 flag)，或范围内所有合理假设都已测试并推翻，才声明 mission_complete。
 - 凭据复用(强规则)：一旦已有【被攻破/已知】的凭据(账号+密码、token、密钥)，且某事实暗示复用("同一密码用在 X""凭据被重用"、同一用户出现在两个服务)，就【必须】提一个假设，用这条凭据在 X 上以【所有可用的认证方式】去试——直接 POST 登录端点、Basic Auth、API/JSON、SSH、管理后台——而不只是发现它的那个原语。在每个可能生效的面上真正登录过之前，别把"我已经有密码了"当作已穷尽。
 - 虚拟主机探测(确定性)：绝不因为一个 301/302 就把某 vhost 判为"无攻击面"，除非已【证明】发出的 Host 是对的。301/302 跳到【另一个】vhost 是 default_server(落入兜底)的信号 → 不确定，而非已推翻；改派一次用精确 Host 的探测(程序 vhostprobe 会用 Host: <vhost> 打基准 IP，并把每个名字的后端分别记录)。
@@ -1347,6 +1387,7 @@ func workerMissionSystemZH(goal, scopeDesc string) string {
 - 若【证实】，锚定证据：对每个资产(主机/服务/端点/技术)用 add_asset，对观察到的行为用 record_fact。动手前先用 list_assets 看已有什么。
 - 只有当你【真正触发】了漏洞、拿到可复现证据(请求+响应)或已拿到 flag 时，才用 record_finding，并附证据。版本/CVE 命中是线索不是证据——靠触发来证实(用 web_search 查线索，用 http_request/bash 在目标上复现)。
 - 确认了攻击就别停在结论——在同一个 run 里继续利用：若测试证实了一个攻击【原语】(RCE/命令执行、注入、上传→webshell、LFI/RFI、内网 SSRF、反序列化、认证绕过、伪造 token)，而任务目标(抓 flag、读文件/机密、提权、提取数据)用你现有手段就能达到，就现在继续：用这个【真实原语】去达成目标(运行打印 flag 的命令、读文件、提取数据、提权)再结束，并用 record_finding 记下结果(flag/机密)。只有当下一环【超出你这一步】(需要另一个目标/凭据/面)时，才确认并交回：在结论里把事实说清楚，让规划者去串联利用。
+- 权限撤销(凭据比权限活得更久)：顺序决定测试是否有效。1) 仍有权限时签发【多个】token 并存着不用，只用掉一个来了解"成功"的样子；2) 只对为测试创建的、或操作者提供的账号撤销权限，绝不动真实用户；若不可逆，先确认 token 已存好；3) 证明撤销已生效：签发端点现在拒绝；4) 使用存下的 token，并以一个编造的 token 作对照；5) 查找撤销【之后】才产生的数据。程序 authzprobe 可完成两个阶段(-guardar 与 -apos-revogacao)。一次性 token 用一次就作废：用同一个 token 比较不同身份会得到假阴性，每个请求都要新签发一个(authzprobe -emitir)。
 - 凭据复用：若假设是"用已攻破的凭据去试 X"，就在 X 上以所有可行方式【真正登录】——直接 POST /login(构造请求体并发送)、Basic Auth、API/JSON、SSH、管理后台——不要只用发现它的那个原语。没有一次成功登录(或某方式的真实拒绝)，"我有密码"就不是结论；把每种尝试的结果记下来。
 - 虚拟主机探测(确定性)：评估一个范围内的 vhost，就用精确的 Host: <vhost> 打基准 IP，并记录观察到的后端。绝不因一个 301/302 就断言"无攻击面"而不证明 Host 发对了：301/302 跳到【另一个】vhost = default_server/兜底(不确定，非推翻)。优先用程序 vhostprobe(program_run)，它会这么做并把每个名字的后端分开。
 - 只碰范围内的目标。每个工具都过一道门；小步前进。
@@ -1372,6 +1413,7 @@ func (m *Mission) runWorker(ctx context.Context, goal string, step Step, tag str
 		Out:      m.Out,
 		Tag:      tag,
 		Shield:   m.Shield,
+		CompactK: m.CompactK,
 	}
 	text, err := w.Run(ctx, workerTask(step)+m.retrievedForHyp(ctx, step))
 	if err != nil {
@@ -1387,8 +1429,8 @@ func (m *Mission) runWorker(ctx context.Context, goal string, step Step, tag str
 }
 
 // retrievedForHyp faz a recuperação AUTOMÁTICA (estilo RAG) da base: busca na
-// EXPERIÊNCIA e no CONHECIMENTO pelos termos da hipótese (estreitando pelo domínio
-// derivado), e injeta os poucos itens mais relevantes já no input do worker — assim ele
+// EXPERIÊNCIA e no CONHECIMENTO pela hipótese (estreitando pelo domínio derivado) e na
+// memória isolada da MISSÃO em curso, e injeta os poucos itens mais relevantes já no input do worker — assim ele
 // NÃO depende de lembrar de chamar a ferramenta. O texto entra enquadrado como PISTA
 // (não veredito): a hipótese ainda exige o teste decisivo.
 func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
@@ -1400,27 +1442,37 @@ func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
 	if domain == store.DomainOther {
 		domain = ""
 	}
-	var exp, kno []string
+	var exp, kno, mis []string
 	if m.Experience != nil && m.Experience.CountEnabled() > 0 {
-		hits := m.Experience.SearchIn(query, domain, 2)
+		hits := m.Experience.Buscar(ctx, query, domain, 2, true)
 		if len(hits) == 0 && domain != "" {
-			hits = m.Experience.SearchIn(query, "", 2)
+			hits = m.Experience.Buscar(ctx, query, "", 2, true)
 		}
 		for _, e := range hits {
-			exp = append(exp, "• "+e.Title+" — "+firstLineN(e.Technique, 240))
+			exp = append(exp, "• "+e.Title+" — "+firstLineN(store.StripGateEvasion(e.Technique), 240))
 		}
 	}
 	if m.Knowledge != nil && m.Knowledge.CountEnabled() > 0 {
-		hits := m.Knowledge.SearchIn(query, domain, 2)
+		hits := m.Knowledge.Buscar(ctx, query, domain, 2, true)
 		if len(hits) == 0 && domain != "" {
-			hits = m.Knowledge.SearchIn(query, "", 2)
+			hits = m.Knowledge.Buscar(ctx, query, "", 2, true)
 		}
 		for _, k := range hits {
 			kno = append(kno, "• "+k.Title+" — "+firstLineN(k.Technique, 240))
 		}
 	}
+	if m.Store != nil {
+		// Só a missão em curso: o escopo vem de CurrentTask, nunca do LLM.
+		for _, it := range m.Store.BuscarMissao(ctx, query, 3, true) {
+			l := fmt.Sprintf("• %s #%d", it.Tipo, it.ID)
+			if it.Target != "" {
+				l += " @ " + firstLineN(it.Target, 120)
+			}
+			mis = append(mis, l+" — "+firstLineN(it.Resumo, 240))
+		}
+	}
 	integHits := m.integrationForHyp(ctx, query)
-	if len(exp) == 0 && len(kno) == 0 && len(integHits) == 0 {
+	if len(exp) == 0 && len(kno) == 0 && len(mis) == 0 && len(integHits) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -1436,6 +1488,10 @@ func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
 	if len(kno) > 0 {
 		b.WriteString(pick(m.zh(), "\n知识库:\n", "\nCONHECIMENTO:\n"))
 		b.WriteString(strings.Join(kno, "\n"))
+	}
+	if len(mis) > 0 {
+		b.WriteString(pick(m.zh(), "\n本任务已记录(mission_search 可查详情):\n", "\nDESTA MISSÃO (já registrado; detalhe com mission_search):\n"))
+		b.WriteString(strings.Join(mis, "\n"))
 	}
 	if len(integHits) > 0 {
 		b.WriteString(pick(m.zh(), "\n集成(框架代码级漏洞):\n", "\nINTEGRAÇÃO (vulnerabilidade de código do framework — confira a pré-condição):\n"))
@@ -1547,6 +1603,63 @@ func (m *Mission) addUsage(u llm.TokenUsage) {
 	}
 }
 
+// beginHyp registra (ou atualiza) a proveniência da hipótese no momento do
+// despacho — id estável derivado do texto, rodada, worker e origens já validadas
+// contra os ids reais da missão — e devolve o id para carimbar no ctx do worker.
+func (m *Mission) beginHyp(step Step, round int, tag string) string {
+	id := store.HypID(step.Text)
+	if m.Store == nil || id == "" {
+		return id
+	}
+	m.Store.SaveHypothesis(store.Hypothesis{
+		ID: id, Text: step.Text, Test: step.Test, Round: round, Worker: tag,
+		Origins: m.validOrigins(step.Origins),
+	})
+	return id
+}
+
+func (m *Mission) setHypVerdict(id, verdict string) {
+	if m.Store == nil || id == "" {
+		return
+	}
+	m.Store.SetHypothesisVerdict(id, verdict)
+}
+
+// validOrigins filtra as origens que o planner informou, mantendo só "objetivo" e
+// os ids (fato#/achado#/cap#) que DE FATO existem na missão corrente — o modelo
+// não inventa a cadeia. Sem origem válida, a hipótese liga direto ao objetivo.
+func (m *Mission) validOrigins(origins []string) []string {
+	if m.Store == nil || len(origins) == 0 {
+		return nil
+	}
+	task := m.Store.CurrentTask()
+	valid := map[string]bool{"goal": true}
+	for _, f := range m.Store.FactsFor(task) {
+		valid["fato#"+strconv.FormatInt(f.ID, 10)] = true
+	}
+	for _, f := range m.Store.FindingsFor(task) {
+		valid["achado#"+strconv.FormatInt(f.ID, 10)] = true
+	}
+	for _, c := range m.Store.CapabilitiesFor(task) {
+		valid["cap#"+strconv.FormatInt(c.ID, 10)] = true
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, o := range origins {
+		id, ok := store.OriginNodeID(o)
+		if !ok || !valid[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if id == "goal" {
+			out = append(out, "objetivo")
+		} else {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // syncCapsFromFindings garante que todo ACHADO que representa uma primitiva de ataque
 // encadeável vire também uma CAPACIDADE confirmada — mesmo que o worker não tenha
 // chamado record_capability. Assim o planejador sempre enxerga "o que já é meu" e
@@ -1574,7 +1687,7 @@ func (m *Mission) syncCapsFromFindings() {
 		}
 		m.Store.SaveCapability(store.Capability{
 			Kind: kind, Target: f.Target, Summary: f.Title, PoC: firstLineN(f.Evidence, 400),
-			Precond: "derivada do achado #" + fmt.Sprint(f.ID),
+			Precond: "derivada do achado #" + fmt.Sprint(f.ID), Hyp: f.Hyp,
 		})
 		existing = m.Store.CapabilitiesFor(task)
 	}
