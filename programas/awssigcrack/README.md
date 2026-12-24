@@ -36,6 +36,7 @@ awssigcrack -url '<url>' -verify 'minhachave'     # testa uma só e mostra a ass
 | `-show-canonical` | imprime canonical request e string-to-sign e sai |
 | `-verify` | testa uma única secret |
 | `-q` | só imprime a secret encontrada |
+| `-json` | emite NDJSON em stdout; o acerto vira o finding `aws-secret-quebrada` (crit) |
 
 Saída: `secret: <valor>` em stdout, progresso em stderr. Status `0` achou, `1` wordlist
 esgotada, `2` erro de uso.
@@ -53,6 +54,6 @@ secret `wJalrXUtnFEMI`. A ferramenta recuperou a secret a partir da URL. Prova q
 reconstrução da canonical request bate com a de um assinador que não compartilha código com
 ela.
 
-Ainda **sem `go test`** (o vetor acima foi conferido à mão, não está automatizado) e **sem
-`-json`**: não está no catálogo do `ctfmotor` porque o insumo — uma URL pré-assinada vazada —
-é achado de julgamento, não fato derivável de porta aberta.
+Ainda **sem `go test`** (o vetor acima foi conferido à mão, não está automatizado). Com
+`-json`, o acerto é emitido como o finding `aws-secret-quebrada` (crit). O insumo — uma URL
+pré-assinada vazada — é achado de julgamento, não fato derivável de porta aberta.

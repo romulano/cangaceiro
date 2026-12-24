@@ -194,7 +194,7 @@ const browserHint = `NAVEGADOR REAL (Playwright headless, ferramenta "browser") 
   usa VPN, o mesmo túnel). Só alcança alvos DENTRO do escopo — passa pelo mesmo portão das outras ferramentas.`
 
 const arsenalForgeHint = `ARSENAL + FORJA — ferramentas prontas e sob medida, SEMPRE à disposição.
-- ARSENAL (programs_list / program_run): há dezenas de programas Go prontos, MUITO além de web — rede/infra (portscan, dnsenum, smbinfo, snmpenum, rpcmap, nbtprobe), AD/Kerberos (ldapenum, kerbrute, timeroast, kdcprobe), bancos (mongoprobe, redisprobe, mysqlbrute, mssqlprobe), nuvem (s3cli, awsreq, awscall, ec2ic), web/sessão/injeção (dirfuzz, vhostfuzz, jwtprobe, sqlidump, nosqlienum, ssrfscan, lfiprobe, xssprobe, sstiprobe, gqlprobe, corsprobe, uploadprobe, oauthprobe), creds (hashcrack, httpbrute, otpbrute), pós-exploração (privesc, pspy) e CVE (cvecheck, cveexploit). ANTES de escrever uma sequência longa de bash/curl à mão, rode programs_list e veja se um programa já faz o trabalho — é mais rápido, testado e confiável. Rode pelo nome com program_run (ele aceita -h para ver o uso).
+- ARSENAL (programs_list / program_run): há dezenas de programas Go prontos, MUITO além de web — rede/infra (portscan, dnsenum, smbinfo, snmpenum, rpcmap, nbtprobe), AD/Kerberos (ldapenum, kerbrute, timeroast, kdcprobe), bancos (mongoprobe, redisprobe, mysqlbrute, mssqlprobe), nuvem (s3cli, awsreq, ec2ic), web/sessão/injeção (dirfuzz, vhostfuzz, jwtprobe, sqlidump, nosqlienum, ssrfscan, lfiprobe, xssprobe, sstiprobe, gqlprobe, corsprobe, uploadprobe, oauthprobe), creds (hashcrack, httpbrute, otpbrute), pós-exploração (privesc, pspy) e CVE (cvecheck, cveexploit). ANTES de escrever uma sequência longa de bash/curl à mão, rode programs_list e veja se um programa já faz o trabalho — é mais rápido, testado e confiável. Rode pelo nome com program_run (ele aceita -h para ver o uso).
 - FORJA (forge_program): quando FALTAR a ferramenta certa, CRIE um programa Go novo (biblioteca padrão) em vez de improvisar um one-liner frágil — ele compila e fica no arsenal para reuso. Ideal para construtores de payload (ex.: gerador de PDF malicioso), fuzzers específicos, decoders, exploradores de um CVE.
 - REGRA RÍGIDA: só mande forjar o que você VAI usar. Assim que a forja compilar o programa, você é OBRIGADO a usá-lo (program_run do mesmo nome) ANTES de qualquer outra ferramenta e antes de concluir — o motor BLOQUEIA todo o resto até você rodar o forjado. Não forje "para depois" nem forje outra coisa por cima: use o -h se precisar ver as flags e rode o programa.
 - Toda a saída de rede do arsenal/forja passa pelo MESMO proxy/VPN e portão de escopo da tarefa.`
@@ -209,7 +209,7 @@ const oobHintZH = `带外交互收集器(工具 "oob_url" / "oob_poll")——你
 - 流程:调用 oob_url 启动并拿到 base,把 payload 指向 <base>/<唯一标记>(每个测试一个标记以便关联),触发攻击,继续做别的事,之后用 oob_poll(since=<已见最大N>, contains=<标记>)查看命中。不要原地等待,也不要用 program_run 开同步监听器。
 - 收集器主机已可被目标访问(操作者已配置)。若为空,目标可能需要几秒或一个机器人周期——先做别的,再查。`
 
-const knowledgeToolHint = `BASE DE CONHECIMENTO (ferramenta "knowledge") — padrões de ataque conhecidos (bug bounty, CVE, disclosures públicos da HackerOne).
+const knowledgeToolHint = `BASE DE CONHECIMENTO (ferramenta "knowledge") — padrões de ataque conhecidos (bug bounty, CVE).
 - Ao chegar numa superfície concreta (um endpoint, um parâmetro, um token JWT, um upload, um GraphQL), chame knowledge action=search com palavras-chave do alvo para puxar a TÉCNICA do padrão que se aplica, ANTES de atacar às cegas. NÃO existe um despejo da base no prompt — você BUSCA o que precisa.
 - Opcional: estreite com domain=<slug> (os domínios saem no MAPA do plano: active-directory, acesso-identidade, injecao, ssrf-redirect, arquivos-exec, api, cripto, logica-negocio, config-exposicao, rede-infra, binario, nuvem, ia-agentes, posexploracao, mobile, recon).
 - action=get <id> lê a entrada inteira; action=list mostra o índice.`
@@ -1463,7 +1463,7 @@ const arsenalForgeHintZH = `军火库 + 锻造 —— 现成和定制的工具�
 - 锻造(forge_program)：缺合适工具时，用标准库写一个新的 Go 程序，而不是凑一行脆弱命令——它会被编译、进入军火库可复用。适合做 payload 构造器、特定 fuzzer、解码器、某 CVE 的利用器。
 - 军火库/锻造的所有网络出口都走本任务同一道代理/VPN 和范围门。`
 
-const knowledgeToolHintZH = `知识库(工具 "knowledge")—— 已知攻击模式(赏金、CVE、HackerOne 公开披露)。
+const knowledgeToolHintZH = `知识库(工具 "knowledge")—— 已知攻击模式(赏金、CVE)。
 - 一碰到具体攻击面(端点、参数、JWT、上传、GraphQL)，先用 knowledge action=search 以目标关键词拉出适用模式的"手法"，再动手，别盲打。
 - action=get <id> 读整条；action=list 看索引。`
 

@@ -37,22 +37,6 @@ em `visual-web/dados/`, nunca em `ctf-<N>/`.
 cd visual-web && docker compose up -d --build   # → http://localhost:8787
 ```
 
-## A IA
-
-[**analista**](analista/) é quem o motor consulta quando o catálogo de regras se esgota:
-valida achado, escolhe o próximo passo, propõe o teste que nenhuma regra faria. Ele fala
-HTTP+JSON com qualquer IA local — e, para falar com o **Claude Code**, que é um CLI e não
-um servidor, existe a ponte [**hermes**](hermes/) na porta 8765.
-
-```bash
-cd hermes && ./hermes.py -m sonnet     # a ponte: analista → claude -p → analista
-analista ping                          # a IA responde?
-ctfmotor alvo.exemplo -ia -ia-executar # a corrida com a IA no ponto fixo
-```
-
-Sem a ponte no ar, `-ia` morre em `connection refused`. Com ela, a IA **opina** por padrão
-e só **age** com `-ia-executar` — ligar a IA para ouvir e para agir são decisões diferentes.
-
 ## A VPN
 
 O túnel do laboratório sobe por container, sem instalar openvpn na máquina:
@@ -74,44 +58,6 @@ cd visual-web && docker compose -f docker-compose.yml -f docker-compose.vpn.yml 
 ```
 
 Ver [`../vpn/README.md`](../vpn/README.md).
-
-## O supervisor
-
-[**vigia**](vigia/) roda o motor e **o retoma quando a corrida morre**. O
-`ctfmotor -retomar` já sabia continuar de onde parou — relê os logs, repõe os
-fatos e as marcas de cobertura — e até aqui ninguém o chamava: corrida que
-morria às três da manhã (instância expirada, OOM, VPN caindo) era noite perdida.
-
-```bash
-vigia -out ctf-01 -prazo 8h -- 172.20.2.67 -ia -ia-executar
-```
-
-Saída 0 do motor é *terminou* e não se relança; Ctrl+C não é crash; o prazo
-**pede** que ele termine (e espera o relatório) em vez de matar. Toda decisão vai
-para `<out>/vigia.ndjson`. Ele é ferramenta de terminal: o painel inicia o motor
-direto e tem o próprio botão de parar, que competiria com um supervisor.
-
-## O pacote de detecção
-
-[**deteccao**](deteccao/) transforma a trilha da corrida no que o defensor
-carrega: regras **Sigma** para o SIEM, **Suricata** para o sensor, camada do
-**MITRE ATT&CK Navigator** e indicadores em **CSV/MISP**.
-
-```bash
-deteccao ctf-01/motor-resultado.json -cliente "egSYS Orion" -origem 203.0.113.7
-deteccao -conferir .                  # o catálogo ainda casa com o arsenal?
-```
-
-A entrega deixa de responder só *"o que achamos"* e passa a responder **"é assim
-que você detecta o que fizemos"** — e o passo que vale mais é repetir a corrida
-com as regras carregadas e contar o que **não** alertou: ali falta telemetria,
-não regra.
-
-Toda assinatura do catálogo cita o `arquivo:linha` do arsenal de onde saiu, e
-`-conferir` volta ao fonte para checar. Sem isso o catálogo envelhece em
-silêncio, e o modo de falhar é o pior possível: regra entregue que procura uma
-cadeia que a ferramenta não manda mais, nunca alerta, e o silêncio é lido como
-*"não houve ataque"*.
 
 ## Build
 
@@ -157,7 +103,6 @@ condition. É onde escolher a próxima ferramenta.
 | [cockpitcli](cockpitcli/) | — (WebSocket do Cockpit na mão) | roda comando num host via **Cockpit** (9090) só com a credencial de login: login PAM = usuário do sistema com terminal. Cliente WebSocket (RFC 6455) + protocolo de canais do Cockpit, zero dependência |
 | [revlistener](revlistener/) | `nc -lvnp` | catcher de reverse shell **multi-sessão**, com log, upgrade de PTY e canal de controle (`-ctl`) |
 | [tcprelay](tcprelay/) | `socat TCP-LISTEN,fork TCP:` | relay TCP bidirecional para **pivot** (ADB/container/jump box); binário estático, sem deps |
-| [blindsqli](blindsqli/) | `sqlmap` (extração booleana) | SQL injection cega por oráculo declarado ou autodetectado (`-detect`); busca binária paralela com verificação de cada valor |
 | [lfiprobe](lfiprobe/) | — (LFI na mão, uma requisição por vez) | prova **leitura de arquivo** nos pontos que você marcar (`query:`, `body:`, `cookie:`, `header:`, `path`), com wordlist de caminhos e oráculo de base. Só reporta com prova: a assinatura do arquivo na resposta — erro 500 não é achado |
 | [rceprobe](rceprobe/) | — (injeção de comando na mão) | prova **execução de comando** nos mesmos pontos, por 12 separadores. A prova é o resultado de `13*37`, não o eco do payload; `-tempo` cobre o RCE cego com confirmação dupla |
 | [xssprobe](xssprobe/) | — (colar `<script>alert(1)</script>` e torcer) | prova **XSS** pelo CONTEXTO da reflexão (corpo, atributo, string de JS, `href`) e pelos metacaracteres que voltaram vivos. Refletido, armazenado (`-verificar`), cego (`-oob`) e DOM (`-dom`, como candidata) |

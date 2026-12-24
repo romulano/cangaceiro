@@ -5,7 +5,10 @@ Extrai a coluna `message` da tabela `secret` explorando a SQL Injection
 usando **busca binaria por caractere**.
 
 > USO AUTORIZADO SOMENTE. Ferramenta para testes de intrusao autorizados.
-> O alvo e informado por flag; nada e embutido de forma fixa.
+> O alvo vem **obrigatoriamente** pela flag `-host` (nao ha default). E um
+> exploit de uma CVE/plugin especifica (Business Directory Plugin,
+> CVE-2024-4443): a tabela/coluna `secret` e os parametros fazem parte da
+> vulnerabilidade, mas a ferramenta roda contra qualquer instalacao vulneravel.
 
 ## Como funciona
 
@@ -50,7 +53,7 @@ Cada requisicao tem timeout de 15s e a latencia e medida com
 
 | flag | default | descricao |
 |------|---------|-----------|
-| `-host` | `http://172.20.0.2:9090` | host base do alvo |
+| `-host` | (obrigatorio) | host base do alvo, com esquema e porta, ex: `http://ALVO:9090` |
 | `-maxlen` | `64` | tamanho maximo da mensagem a testar |
 | `-json` | `false` | saida NDJSON (um objeto JSON por linha) |
 | `-h` / `--help` | | ajuda |
@@ -61,10 +64,10 @@ Cada requisicao tem timeout de 15s e a latencia e medida com
 go build -o wpbdp-sqli-extract .
 
 # saida humana (progresso em stderr; resultado em stdout)
-./wpbdp-sqli-extract -host http://172.20.0.2:9090 -maxlen 64
+./wpbdp-sqli-extract -host http://ALVO:9090 -maxlen 64
 
 # saida NDJSON (para o painel/motor do arsenal)
-./wpbdp-sqli-extract -host http://172.20.0.2:9090 -json
+./wpbdp-sqli-extract -host http://ALVO:9090 -json
 ```
 
 ## Saida
