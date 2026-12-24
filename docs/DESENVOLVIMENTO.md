@@ -55,10 +55,13 @@ você (terminal/UI) ──▶ agente (laço ReAct) ──POST /v1/chat/completio
 - **guard/** — portão: allow / ask / deny + reforço de **escopo** e **RoE** antes de cada ferramenta.
 - **scope/** — decide se um host está no escopo (IP/CIDR/domínio) e trava o host do gateway de LLM.
 - **proxy/** — proxy MITM de gravação (`:8788`) com CA própria em `data-tasks/ca.crt`.
-- **store/** — persistência em arquivo JSONL: tráfego, fatos, ativos, achados, tarefas, perfis, plugins (arsenal externo).
+- **store/** — persistência em arquivo JSONL: tráfego, fatos, ativos, achados, tarefas, perfis.
 - **intel/** — base de inteligência de CVE/exploit alimentada por fontes RSS/Atom/JSON.
 - **netctl/** — saída de rede por proxy/VPN (falha fechado).
 - **rag/** — cliente e sincronização com a Gaiola (RAG).
+- **ponte/** — porta de leitura para serviços externos (`CANGACEIRO_PONTE_ADDR`): entrega missões
+  encerradas e com achado, mascaradas. O cangaceiro nunca envia; é o serviço que pede. Ver
+  [CONTRATO-PONTE-MISSOES.md](CONTRATO-PONTE-MISSOES.md).
 - **server/** — API REST + SSE + UI web embutida (`go:embed`), com auth por token.
 - **report/** — laudo determinístico (Markdown + HTML).
 - **programas/** — o arsenal: ferramentas independentes em Go que o agente executa.
@@ -122,7 +125,7 @@ Variáveis de ambiente além dos flags:
 `GET /api/status`, `POST /api/mission {goal,scope}`, `POST /api/mission/cancel`,
 `GET /api/events` (SSE), `GET /api/findings|facts|assets|traffic`,
 `GET /api/report?format=md|html`, `/api/tasks*`, `/api/llm/profiles*`,
-`/api/proxies*`, `/api/vpns*`, `/api/intel/*`, `/api/programs`, `/api/plugins*`.
+`/api/proxies*`, `/api/vpns*`, `/api/intel/*`, `/api/programs`.
 
 ## Compilar e testar (sem Go instalado, via Docker)
 
@@ -132,6 +135,16 @@ docker run --rm -v "$PWD":/app -w /app --user "$(id -u):$(id -g)" \
   golang:1.23-bookworm \
   bash -c 'CGO_ENABLED=0 go build -o cangaceiro ./cmd/cangaceiro && go test ./...'
 ```
+
+**Trava de compilação** (`CompiladorGo`, em [tool/build.go](../tool/build.go)). Vale para a forja, o
+`program_run` e o Modificador:
+
+| Onde o Cangaceiro roda | Compila com |
+|---|---|
+| Na máquina | Contêiner `golang:1.23-bookworm`, **nunca** o Go do host, mesmo que ele exista |
+| Dentro do Docker | O Go da própria imagem |
+
+Não há plano B: se o caminho certo falta, a compilação é recusada com erro claro.
 
 A UI (`server/web/index.html`) é embutida no binário: mudou o HTML, recompile.
 
