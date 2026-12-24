@@ -5,33 +5,61 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
+	"cangaceiro/llm"
 	"cangaceiro/store"
 )
 
 type Knowledge struct {
 	Store *store.KnowledgeStore
+
+	mu    sync.Mutex
+	judge llm.Chatter
+}
+
+// SetJudge define o LLM que faz a curadoria do que os workers gravam (action=add).
+func (k *Knowledge) SetJudge(c llm.Chatter) {
+	k.mu.Lock()
+	k.judge = c
+	k.mu.Unlock()
+}
+
+func (k *Knowledge) judger() llm.Chatter {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.judge
 }
 
 func (k *Knowledge) Name() string { return "knowledge" }
 
 func (k *Knowledge) Description() string {
-	return "Consulta a BASE DE CONHECIMENTO DE ATAQUE (padrões conhecidos de bug bounty/CVE/HackerOne). " +
+	return "Consulta a BASE DE CONHECIMENTO DE ATAQUE (padrões conhecidos de bug bounty/CVE). " +
 		"Use antes de atacar uma superfície para puxar a técnica concreta de um padrão (como explorar, o que testar). " +
 		"action='search' + query (palavras-chave do alvo, ex.: 'jwt none', 'idor id', 'ssrf webhook') devolve os padrões que casam; " +
 		"opcionalmente passe domain=<slug> para estreitar a um domínio do mapa (ex.: active-directory, acesso-identidade, injecao, ssrf-redirect, arquivos-exec, api, cripto, logica-negocio, config-exposicao, rede-infra, binario, nuvem, ia-agentes, posexploracao, mobile, recon); " +
-		"action='get' + id devolve a entrada completa; action='list' devolve o índice. Prefira search quando tiver um alvo concreto em mãos."
+		"action='get' + id devolve a entrada completa; action='list' devolve o índice. Prefira search quando tiver um alvo concreto em mãos. " +
+		"action='add' GRAVA um padrão NOVO — use APENAS quando comprovar uma hipótese de ATAQUE ou destravar um ataque (um bypass de filtro, uma variação que fura o controle); nunca para recon/fingerprint. " +
+		"Escreva SEMPRE de forma GENÉRICA: nada de host, vhost, ip, domínio, token ou id real da missão — só a técnica, o gatilho e o porquê. Uma curadoria por LLM generaliza e evita duplicata."
 }
 
 func (k *Knowledge) Schema() json.RawMessage {
 	return json.RawMessage(`{
   "type": "object",
   "properties": {
-    "action": {"type": "string", "enum": ["search", "get", "list"], "description": "search (por palavras-chave), get (por id) ou list (índice)."},
+    "action": {"type": "string", "enum": ["search", "get", "list", "add"], "description": "search (por palavras-chave), get (por id), list (índice) ou add (gravar o que você comprovou)."},
     "query": {"type": "string", "description": "palavras-chave para action=search (ex.: 'jwt alg none', 'upload pdf ghostscript')."},
     "domain": {"type": "string", "description": "opcional: estreita o search a um domínio do mapa (ex.: 'active-directory', 'acesso-identidade', 'injecao')."},
     "id": {"type": "string", "description": "id da entrada para action=get."},
-    "limit": {"type": "integer", "description": "máx. de resultados (search/list; padrão 8)."}
+    "limit": {"type": "integer", "description": "máx. de resultados (search/list; padrão 8)."},
+    "title": {"type": "string", "description": "add: nome curto e GENÉRICO da técnica (ex.: 'Bypass de filtro SSRF para localhost')."},
+    "category": {"type": "string", "description": "add: classe (ssrf, idor, injection, upload, auth, jwt, xxe, deserialization, lfi, ...)."},
+    "tags": {"type": "array", "items": {"type": "string"}, "description": "add: palavras-chave para casar com a superfície."},
+    "trigger": {"type": "string", "description": "add: QUANDO aplicar, genérico (ex.: 'SSRF que bloqueia 127.0.0.1/localhost')."},
+    "technique": {"type": "string", "description": "add: COMO fazer / o bypass, passo a passo e genérico (markdown curto)."},
+    "why": {"type": "string", "description": "add: POR QUE funciona / por que você usou essa variação."},
+    "hypothesis": {"type": "string", "description": "add: a hipótese de ataque testada, em forma GENÉRICA (o caso)."},
+    "severity": {"type": "string", "description": "add: info | low | medium | high | critical."}
   },
   "required": ["action"]
 }`)
@@ -42,11 +70,19 @@ func (k *Knowledge) Run(ctx context.Context, raw json.RawMessage) (string, error
 		return "base de conhecimento indisponível", nil
 	}
 	var a struct {
-		Action string `json:"action"`
-		Query  string `json:"query"`
-		Domain string `json:"domain"`
-		ID     string `json:"id"`
-		Limit  int    `json:"limit"`
+		Action     string   `json:"action"`
+		Query      string   `json:"query"`
+		Domain     string   `json:"domain"`
+		ID         string   `json:"id"`
+		Limit      int      `json:"limit"`
+		Title      string   `json:"title"`
+		Category   string   `json:"category"`
+		Tags       []string `json:"tags"`
+		Trigger    string   `json:"trigger"`
+		Technique  string   `json:"technique"`
+		Why        string   `json:"why"`
+		Hypothesis string   `json:"hypothesis"`
+		Severity   string   `json:"severity"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return "", fmt.Errorf("argumentos inválidos: %w", err)
@@ -68,6 +104,9 @@ func (k *Knowledge) Run(ctx context.Context, raw json.RawMessage) (string, error
 			return "base de conhecimento vazia (nenhum padrão habilitado).", nil
 		}
 		return idx, nil
+	case "add":
+		return k.add(ctx, licao{Title: a.Title, Category: a.Category, Tags: a.Tags, Trigger: a.Trigger,
+			Technique: a.Technique, Why: a.Why, Hypothesis: a.Hypothesis, Severity: a.Severity})
 	default:
 		hits := k.Store.Buscar(ctx, a.Query, a.Domain, limit, false)
 		if len(hits) == 0 {
@@ -95,15 +134,18 @@ func formatEntry(e store.Knowledge) string {
 	if e.Severity != "" {
 		b.WriteString(" · " + e.Severity)
 	}
+	if e.Source == store.KnowledgeLearned {
+		b.WriteString(" · aprendido em missão")
+	}
 	b.WriteString("]\n")
-	if strings.TrimSpace(e.Trigger) != "" {
-		b.WriteString("Quando: " + strings.TrimSpace(e.Trigger) + "\n")
+	if t := store.StripGateEvasion(strings.TrimSpace(e.Trigger)); t != "" {
+		b.WriteString("Quando: " + t + "\n")
 	}
 	if len(e.Tags) > 0 {
 		b.WriteString("Tags: " + strings.Join(e.Tags, ", ") + "\n")
 	}
-	if strings.TrimSpace(e.Technique) != "" {
-		b.WriteString(strings.TrimSpace(e.Technique) + "\n")
+	if t := store.StripGateEvasion(strings.TrimSpace(e.Technique)); t != "" {
+		b.WriteString(t + "\n")
 	}
 	if strings.TrimSpace(e.SourceURL) != "" {
 		b.WriteString("Fonte: " + e.SourceURL + "\n")

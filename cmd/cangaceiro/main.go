@@ -167,7 +167,6 @@ func main() {
 		workers     = flag.Int("workers", atoiDefault(env("CANGACEIRO_WORKERS", "3"), 3), "workers em paralelo por rodada numa missão")
 		rounds      = flag.Int("rounds", atoiDefault(env("CANGACEIRO_RONDAS", "8"), 8), "rodadas de replanejamento (planner) por missão")
 		intelEvery  = flag.String("intel-refresh", env("CANGACEIRO_INTEL_REFRESH", "6h"), "intervalo de atualização das fontes de inteligência (ex.: 6h, 30m; 0 = desligado)")
-		h1Every     = flag.String("h1-refresh", env("CANGACEIRO_H1_REFRESH", "24h"), "intervalo de atualização da base de conhecimento pela HackerOne (ex.: 24h; 0 = desligado)")
 		webToken    = flag.String("web-token", env("CANGACEIRO_WEB_TOKEN", ""), "token de acesso à UI/API (com -serve); vazio = gerado automaticamente")
 		modDir      = flag.String("mod-dir", env("CANGACEIRO_MOD_DIR", "."), "raiz do código que a aba Modificador pode alterar e buildar; defina CANGACEIRO_MOD_DIR no .env (default: diretório atual)")
 		hostsCtf    = flag.String("hosts-ctfhost", env("CANGACEIRO_HOSTS_CTFHOST", "./programas/ctfHost/ctfHost"), "caminho do helper setuid 'ctfHost' (edita /etc/hosts sem senha); vazio desliga a ferramenta etc_hosts")
@@ -261,11 +260,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "não abri a base de conhecimento:", err)
 		os.Exit(1)
 	}
-	experienceStore, err := store.OpenExperience(db, filepath.Join(*dataDir, "experience.jsonl"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "não abri a base de experiência:", err)
-		os.Exit(1)
-	}
 
 	integrationStore, err := store.OpenIntegrations(db)
 	if err != nil {
@@ -299,7 +293,7 @@ func main() {
 	default:
 		url := env("GAIOLA_URL", "http://127.0.0.1:8080")
 		gaiola = rag.Nova(url, gaiolaTok, pendente, rag.Fontes{
-			Conhecimento: knowledgeStore, Experiencia: experienceStore, Inteligencia: intelStore, Missoes: st, Tarefas: taskStore,
+			Conhecimento: knowledgeStore, Inteligencia: intelStore, Missoes: st, Tarefas: taskStore,
 		}, os.Stderr)
 		gaiola.AoMigrar = func() error {
 			dir := filepath.Join(*dataDir, "backup-pre-gaiola", time.Now().Format("20060102-150405"))
@@ -396,9 +390,8 @@ func main() {
 	reg.Add(&tool.IngestScan{Store: st, WorkDir: absWork})
 	reg.Add(&tool.AttackPaths{Store: st})
 	reg.Add(tool.NewIntelSearch(intelStore))
-	reg.Add(&tool.Knowledge{Store: knowledgeStore})
-	experienceTool := &tool.Experience{Store: experienceStore}
-	reg.Add(experienceTool)
+	knowledgeTool := &tool.Knowledge{Store: knowledgeStore}
+	reg.Add(knowledgeTool)
 	integrationHub := integ.New(integrationStore)
 	reg.Add(&tool.FrameworkIntel{Hub: integrationHub})
 
@@ -538,10 +531,9 @@ func main() {
 		runServer(*addr, proxyURL, token, &scopeDesc, *autoApprove, &serverDeps{
 			client: client, reg: reg, g: g, st: st, hub: hub, intel: intelStore,
 			tasks: taskStore, profiles: profileStore, settings: settingsStore,
-			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, experience: experienceStore, gaiola: gaiola, gaiolaTok: gaiolaTok, integrations: integrationHub, ponte: ponte.Nova(ponte.Fonte{Store: st, Tasks: taskStore}, store.OpenPonte(db), os.Stderr), ponteAddr: *ponteAddr, experienceTool: experienceTool, forge: forgeTool, shield: shd, brk: brk, roeDesc: roeDesc, progsDir: absProgs,
+			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, gaiola: gaiola, gaiolaTok: gaiolaTok, integrations: integrationHub, ponte: ponte.Nova(ponte.Fonte{Store: st, Tasks: taskStore}, store.OpenPonte(db), os.Stderr), ponteAddr: *ponteAddr, knowledgeTool: knowledgeTool, forge: forgeTool, shield: shd, brk: brk, roeDesc: roeDesc, progsDir: absProgs,
 			baseURL: *baseURL, maxSteps: *maxSteps, workers: *workers, rounds: *rounds, compactK: *compactK,
 			intelEvery: parseDurDefault(*intelEvery, 6*time.Hour),
-			h1Every:    parseDurDefault(*h1Every, 24*time.Hour),
 			modDir:     *modDir,
 			dataDir:    absData,
 			workDir:    absWork,
@@ -551,7 +543,7 @@ func main() {
 
 	fgPrimary, fgFallback := forgeClients(profileStore, client)
 	forgeTool.SetContext(fgPrimary, fgFallback, os.Stdout)
-	experienceTool.SetJudge(client)
+	knowledgeTool.SetJudge(client)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -803,42 +795,40 @@ func proxyEnv(proxyURL, caCert string) []string {
 }
 
 type serverDeps struct {
-	client         *llm.Client
-	reg            *tool.Registry
-	g              *guard.Guard
-	st             *store.Store
-	hub            *server.Hub
-	intel          *intel.Store
-	tasks          *store.TaskStore
-	profiles       *store.ProfileStore
-	settings       *store.SettingsStore
-	px             *proxy.Proxy
-	proxies        *store.ProxyStore
-	vpns           *store.VpnStore
-	skills         *store.SkillStore
-	knowledge      *store.KnowledgeStore
-	experience     *store.ExperienceStore
-	gaiola         *rag.Gaiola
-	gaiolaTok      string
-	integrations   *integ.Hub
-	ponte          *ponte.API
-	ponteAddr      string
-	experienceTool *tool.Experience
-	forge          *tool.Forge
-	shield         *shield.Shield
-	brk            *broker.Broker
-	roeDesc        string
-	progsDir       string
-	modDir         string
-	dataDir        string
-	workDir        string
-	baseURL        string
-	maxSteps       int
-	workers        int
-	rounds         int
-	compactK       int
-	intelEvery     time.Duration
-	h1Every        time.Duration
+	client        *llm.Client
+	reg           *tool.Registry
+	g             *guard.Guard
+	st            *store.Store
+	hub           *server.Hub
+	intel         *intel.Store
+	tasks         *store.TaskStore
+	profiles      *store.ProfileStore
+	settings      *store.SettingsStore
+	px            *proxy.Proxy
+	proxies       *store.ProxyStore
+	vpns          *store.VpnStore
+	skills        *store.SkillStore
+	knowledge     *store.KnowledgeStore
+	gaiola        *rag.Gaiola
+	gaiolaTok     string
+	integrations  *integ.Hub
+	ponte         *ponte.API
+	ponteAddr     string
+	knowledgeTool *tool.Knowledge
+	forge         *tool.Forge
+	shield        *shield.Shield
+	brk           *broker.Broker
+	roeDesc       string
+	progsDir      string
+	modDir        string
+	dataDir       string
+	workDir       string
+	baseURL       string
+	maxSteps      int
+	workers       int
+	rounds        int
+	compactK      int
+	intelEvery    time.Duration
 }
 
 func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool, d *serverDeps) {
@@ -885,7 +875,7 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 	srv := &server.Server{
 		Store: d.st, Hub: d.hub, Token: token, Intel: d.intel, Notes: noteBox,
 		Tasks: d.tasks, Profiles: d.profiles, Client: d.client, Settings: d.settings,
-		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Experience: d.experience, Gaiola: d.gaiola, Integrations: d.integrations, Ponte: d.ponte, ProgsDir: d.progsDir,
+		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Gaiola: d.gaiola, Integrations: d.integrations, Ponte: d.ponte, ProgsDir: d.progsDir,
 		Scope: getScope,
 		Mod: &server.Modifier{
 			ProjectDir: d.modDir, DataDir: d.dataDir, ExePath: selfExePath(),
@@ -938,9 +928,9 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 				d.forge.SetContext(fgPrimary, fgFallback, d.hub)
 				defer d.forge.SetContext(nil, nil, nil)
 			}
-			if d.experienceTool != nil {
-				d.experienceTool.SetJudge(chat)
-				defer d.experienceTool.SetJudge(nil)
+			if d.knowledgeTool != nil {
+				d.knowledgeTool.SetJudge(chat)
+				defer d.knowledgeTool.SetJudge(nil)
 			}
 			if t.UseVPN {
 				if d.vpns == nil {
@@ -1037,7 +1027,6 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 				Notes:        noteBox,
 				Skills:       d.skills,
 				Knowledge:    d.knowledge,
-				Experience:   d.experience,
 				Integrations: d.integrations,
 				Briefing:     briefing,
 				Restrictions: t.Restrictions,
@@ -1092,7 +1081,6 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 	}
 
 	httpSrv := &http.Server{Addr: addr, Handler: srv.Routes()}
-	srv.StartKnowledgeAutoUpdate(d.h1Every)
 	d.integrations.StartAuto(10 * time.Minute)
 	d.ponte.Escutar(ctx, d.ponteAddr)
 	go srv.RunQueue(ctx)

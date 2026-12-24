@@ -23,7 +23,7 @@ const (
 var (
 	esperaAbrir  = 2 * time.Minute
 	pausaAbrir   = 2 * time.Second
-	prefixosBase = []string{store.RagConhecimento, store.RagExperiencia, store.RagIntel}
+	prefixosBase = []string{store.RagConhecimento, store.RagIntel}
 )
 
 // Abrir lê a base da Gaiola para a memória, reaplica as pendências e liga os stores nela.
@@ -71,12 +71,11 @@ func (g *Gaiola) Abrir(ctx context.Context) error {
 	}
 	g.livro = livro
 	g.fontes.Conhecimento.UseRag(g)
-	g.fontes.Experiencia.UseRag(g)
 	g.fontes.Inteligencia.UseRag(g)
 	g.fontes.Missoes.UseRag(g)
 	g.anotarSync(livro, n, errors.New("sincronizando"))
-	fmt.Fprintf(g.log, "gaiola: base aberta — %d conhecimentos, %d experiências, %d itens de inteligência",
-		len(g.fontes.Conhecimento.List()), len(g.fontes.Experiencia.List()), len(g.fontes.Inteligencia.Items(0)))
+	fmt.Fprintf(g.log, "gaiola: base aberta — %d conhecimentos, %d itens de inteligência",
+		len(g.fontes.Conhecimento.List()), len(g.fontes.Inteligencia.Items(0)))
 	if n > 0 {
 		fmt.Fprintf(g.log, "; %d mudança(s) pendente(s) reaplicada(s)", n)
 	}
@@ -120,9 +119,6 @@ func (g *Gaiola) registrosLocais() map[string]json.RawMessage {
 	for _, k := range g.fontes.Conhecimento.List() {
 		por(store.RagConhecimento+":"+k.ID, k)
 	}
-	for _, e := range g.fontes.Experiencia.List() {
-		por(store.RagExperiencia+":"+e.ID, e)
-	}
 	for _, it := range g.fontes.Inteligencia.Items(0) {
 		por(intel.IDExterno(it), it)
 	}
@@ -131,7 +127,6 @@ func (g *Gaiola) registrosLocais() map[string]json.RawMessage {
 
 func (g *Gaiola) carregar(regs map[string]json.RawMessage) error {
 	var ks []store.Knowledge
-	var es []store.Experience
 	var is []intel.Item
 	for id, r := range regs {
 		var err error
@@ -140,10 +135,6 @@ func (g *Gaiola) carregar(regs map[string]json.RawMessage) error {
 			var k store.Knowledge
 			err = json.Unmarshal(r, &k)
 			ks = append(ks, k)
-		case temPrefixo(id, []string{store.RagExperiencia}):
-			var e store.Experience
-			err = json.Unmarshal(r, &e)
-			es = append(es, e)
 		case temPrefixo(id, []string{store.RagIntel}):
 			var it intel.Item
 			err = json.Unmarshal(r, &it)
@@ -154,7 +145,6 @@ func (g *Gaiola) carregar(regs map[string]json.RawMessage) error {
 		}
 	}
 	g.fontes.Conhecimento.Carregar(ks)
-	g.fontes.Experiencia.Carregar(es)
 	g.fontes.Inteligencia.Carregar(is)
 	return nil
 }

@@ -47,7 +47,6 @@ func TestRotasDePluginRemovidas(t *testing.T) {
 	vivas := []string{
 		"/api/programs",
 		"/api/skills",
-		"/api/experience",
 		"/api/knowledge",
 	}
 	for _, p := range vivas {

@@ -44,7 +44,6 @@ type Server struct {
 	Vpns         *store.VpnStore
 	Skills       *store.SkillStore
 	Knowledge    *store.KnowledgeStore
-	Experience   *store.ExperienceStore
 	Gaiola       *rag.Gaiola
 	Integrations *integ.Hub
 	Ponte        *ponte.API
@@ -119,12 +118,6 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/knowledge/toggle", s.handleKnowledgeToggle)
 	mux.HandleFunc("/api/knowledge/delete", s.handleKnowledgeDelete)
 	mux.HandleFunc("/api/knowledge/purge", s.handleKnowledgePurge)
-	mux.HandleFunc("/api/knowledge/refresh", s.handleKnowledgeRefresh)
-	mux.HandleFunc("/api/experience", s.handleExperience)
-	mux.HandleFunc("/api/experience/update", s.handleExperienceUpdate)
-	mux.HandleFunc("/api/experience/toggle", s.handleExperienceToggle)
-	mux.HandleFunc("/api/experience/delete", s.handleExperienceDelete)
-	mux.HandleFunc("/api/experience/purge", s.handleExperiencePurge)
 	mux.HandleFunc("/api/programs", s.handlePrograms)
 	mux.HandleFunc("/api/integrations", s.handleIntegrations)
 	mux.HandleFunc("/api/integrations/connect", s.handleIntegrationConnect)

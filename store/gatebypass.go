@@ -2,7 +2,7 @@ package store
 
 import "strings"
 
-// Este arquivo trata de uma lição que a base de EXPERIÊNCIA não deve ensinar: a
+// Este arquivo trata de uma lição que a base de CONHECIMENTO não deve ensinar: a
 // de driblar o PRÓPRIO portão de escopo do Cangaceiro — montar/ocultar um
 // IP/host/endereço literal (por partes, por concatenação, em base64, com \x)
 // para que um alvo BLOQUEADO passe pelo gate que recai sobre o COMANDO. Isso é
@@ -69,7 +69,7 @@ func TeachesGateEvasion(parts ...string) bool {
 
 // StripGateEvasion devolve o texto com as linhas que ensinam a burlar o portão
 // trocadas por um aviso — preservando o restante (o conteúdo de ataque legítimo
-// das experiências mistas). Se nada casa, devolve o texto intacto.
+// dos itens mistos). Se nada casa, devolve o texto intacto.
 func StripGateEvasion(text string) string {
 	if !strings.ContainsAny(text, "\n\r") {
 		if lineTeachesGateEvasion(text) {

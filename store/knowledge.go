@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	KnowledgeManual    = "manual"
-	KnowledgeHackerOne = "hackerone"
-	KnowledgeCVE       = "cve"
-	KnowledgeImport    = "import"
+	KnowledgeManual = "manual"
+	KnowledgeCVE    = "cve"
+	KnowledgeImport = "import"
+	// KnowledgeLearned marca o que um worker comprovou numa missão e gravou (action=add).
+	KnowledgeLearned = "learned"
 )
 
 type Knowledge struct {
@@ -301,6 +302,33 @@ func (ks *KnowledgeStore) AddOrUpdateByTitle(k Knowledge) (Knowledge, bool) {
 	return cp, true
 }
 
+// O rótulo é neutro de propósito: entre os casos há hipóteses que foram REFUTADAS.
+const tituloCasos = "Casos já testados (hipótese — o que se aprendeu):"
+
+// AppendCase anexa à técnica um caso testado (outro payload, outro caminho).
+// Repetido ou vazio, não muda nada; false = id inexistente.
+func (ks *KnowledgeStore) AppendCase(id, caso string) (Knowledge, bool) {
+	ks.mu.Lock()
+	defer ks.mu.Unlock()
+	for _, q := range ks.items {
+		if q.ID != id {
+			continue
+		}
+		v := strings.Join(strings.Fields(caso), " ")
+		if key := normTitle(v); key == "" || strings.Contains(normTitle(q.Technique), key) {
+			return *q, true
+		}
+		if !strings.Contains(q.Technique, tituloCasos) {
+			q.Technique = strings.TrimSpace(strings.TrimRight(q.Technique, "\n") + "\n\n" + tituloCasos)
+		}
+		q.Technique = strings.TrimRight(q.Technique, "\n") + "\n- " + v
+		q.Updated = time.Now().Format(time.RFC3339)
+		ks.persist(q)
+		return *q, true
+	}
+	return Knowledge{}, false
+}
+
 func mergeTags(a, b []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -502,4 +530,74 @@ func (ks *KnowledgeStore) Guidance(role string) string {
 	default:
 		return ""
 	}
+}
+
+// Candidates devolve os itens mais parecidos com cand por palavras (categoria, título,
+// gatilho e tags), para a curadoria deduplicar.
+func (ks *KnowledgeStore) Candidates(cand Knowledge, limit int) []Knowledge {
+	ks.mu.Lock()
+	defer ks.mu.Unlock()
+	cat := strings.ToLower(strings.TrimSpace(cand.Category))
+	candTok := tokens(cand.Title + " " + cand.Trigger + " " + strings.Join(cand.Tags, " "))
+	type scored struct {
+		k     *Knowledge
+		score float64
+	}
+	var hits []scored
+	for _, k := range ks.items {
+		score := jaccard(candTok, tokens(k.Title+" "+k.Trigger+" "+strings.Join(k.Tags, " "))) * 2
+		if cat != "" && strings.ToLower(k.Category) == cat {
+			score++
+		}
+		if score > 0 {
+			hits = append(hits, scored{k, score})
+		}
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+	if limit > 0 && len(hits) > limit {
+		hits = hits[:limit]
+	}
+	out := make([]Knowledge, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, *h.k)
+	}
+	return out
+}
+
+func tokens(s string) map[string]bool {
+	s = strings.ToLower(s)
+	set := map[string]bool{}
+	var b strings.Builder
+	flush := func() {
+		if b.Len() >= 3 {
+			set[b.String()] = true
+		}
+		b.Reset()
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return set
+}
+
+func jaccard(a, b map[string]bool) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for w := range a {
+		if b[w] {
+			inter++
+		}
+	}
+	union := len(a) + len(b) - inter
+	if union == 0 {
+		return 0
+	}
+	return float64(inter) / float64(union)
 }

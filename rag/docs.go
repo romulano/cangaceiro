@@ -20,8 +20,7 @@ var (
 	reTarefa    = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,100}$`)
 
 	reservadas = map[string]bool{
-		store.RagConhecimento: true, store.RagExperiencia: true,
-		store.RagFato: true, store.RagAchado: true, store.RagIntel: true,
+		store.RagConhecimento: true, store.RagFato: true, store.RagAchado: true, store.RagIntel: true,
 	}
 )
 
@@ -121,25 +120,6 @@ func docConhecimento(k store.Knowledge) documento {
 		d.FonteURL = &u
 	}
 	return d
-}
-
-// docExperiencia: Examples[].Evidence não entra no texto buscável (veio do alvo); fica só
-// no registro.
-func docExperiencia(e store.Experience) documento {
-	linhas := []string{"", e.Title, "Quando: ", e.Trigger, "Palavras-chave: ", strings.Join(e.Tags, ", "),
-		"Técnica: ", e.Technique, "Por quê: ", e.Why}
-	for _, x := range e.Examples {
-		linhas = append(linhas, "Exemplo: ", x.Hypothesis, "Por quê: ", x.Why)
-	}
-	return documento{
-		IDExterno:  store.RagExperiencia + ":" + e.ID,
-		Titulo:     corta(e.Title, maxTitulo),
-		Texto:      texto(linhas...),
-		Categorias: categorias(store.RagExperiencia, e.Domain, append([]string{e.Category}, e.Tags...)...),
-		Metadados: map[string]any{"severidade": e.Severity, "origem": e.Source, "dominio": e.Domain,
-			"vezes": e.TimesSeen, "registro": registro(e)},
-		Subcolecao: subDe(e.Enabled),
-	}
 }
 
 func docFato(f store.Fact) documento {

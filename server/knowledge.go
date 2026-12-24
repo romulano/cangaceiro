@@ -109,7 +109,7 @@ func (s *Server) handleKnowledgePurge(w http.ResponseWriter, r *http.Request) {
 		Source string `json:"source"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Source) == "" {
-		writeJSON(w, 400, map[string]string{"error": "informe source (ex.: hackerone, manual, cve)"})
+		writeJSON(w, 400, map[string]string{"error": "informe source (ex.: manual, cve, import)"})
 		return
 	}
 	n := s.Knowledge.DeleteBySource(req.Source)

@@ -70,7 +70,7 @@ outros) sem mudar nada no Cangaceiro. **Sem o arauto não há missão.**
 - GitHub: **https://github.com/romulano/arauto**
 
 ### Gaiola — memória pesquisável (RAG)
-Onde vivem **conhecimento, experiência e inteligência** e o espelho de busca das
+Onde vivem **conhecimento e inteligência** e o espelho de busca das
 missões. É a memória de longo prazo que a IA consulta ao planejar e testar.
 
 - Config: `GAIOLA_URL` (ex.: `http://127.0.0.1:8081`), `GAIOLA_TOKEN` (token do

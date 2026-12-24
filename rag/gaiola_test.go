@@ -137,17 +137,16 @@ func (a *amb) abrir(t *testing.T) error {
 	t.Cleanup(func() { db.Close() })
 	db.Exec(`DELETE FROM knowledge WHERE created = '' OR source <> 'teste'`) // sem as sementes
 	ks, err1 := store.OpenKnowledge(db, "")
-	es, err2 := store.OpenExperience(db, "")
 	st, err3 := store.Open(a.dir)
 	ts, err4 := store.OpenTasks(filepath.Join(a.dir, "tasks.jsonl"))
 	is, err5 := intel.Open(filepath.Join(a.dir, "intel"))
-	for _, e := range []error{err1, err2, err3, err4, err5} {
+	for _, e := range []error{err1, err3, err4, err5} {
 		if e != nil {
 			t.Fatal(e)
 		}
 	}
 	t.Cleanup(st.Close)
-	a.fo = Fontes{Conhecimento: ks, Experiencia: es, Inteligencia: is, Missoes: st, Tarefas: ts}
+	a.fo = Fontes{Conhecimento: ks, Inteligencia: is, Missoes: st, Tarefas: ts}
 	a.g = Nova(a.url, "tk", filepath.Join(a.dir, "pend.jsonl"), a.fo, io.Discard)
 	a.g.AoMigrar = func() error {
 		a.migrou++
@@ -202,9 +201,7 @@ func (a *amb) base() int {
 
 func TestReconciliaNaOrdemEIdempotente(t *testing.T) {
 	a := montar(t)
-	k := a.fo.Conhecimento.Add(store.Knowledge{Title: "IDOR", Category: "idor", Tags: []string{"experiencia", "API REST"}, Technique: "troque o id", Enabled: true})
-	e := a.fo.Experiencia.Add(store.Experience{Title: "Bypass", Category: "ssrf", Technique: "decimal", Enabled: true,
-		Examples: []store.ExperienceExample{{Hypothesis: "h1", Evidence: "TEXTO-DO-ALVO"}}})
+	k := a.fo.Conhecimento.Add(store.Knowledge{Title: "IDOR", Category: "idor", Tags: []string{"conhecimento", "API REST"}, Technique: "troque o id", Enabled: true})
 	tk := a.fo.Tarefas.Add(store.Task{Goal: "g"})
 	a.fo.Missoes.SaveFact(store.Fact{TaskID: tk.ID, Summary: "nginx 1.18"})
 	a.fo.Missoes.SaveFinding(store.Finding{TaskID: tk.ID, Title: "painel aberto", Detail: "d", Evidence: "TEXTO-DO-ALVO"})
@@ -213,7 +210,7 @@ func TestReconciliaNaOrdemEIdempotente(t *testing.T) {
 	a.fo.Inteligencia.SaveItems([]intel.Item{it})
 	a.sync(t)
 
-	quer := []string{"conhecimento:" + k.ID, "experiencia:" + e.ID, "fato:" + tk.ID + ":1", "achado:" + tk.ID + ":1", intel.IDExterno(it), idMarcador}
+	quer := []string{"conhecimento:" + k.ID, "fato:" + tk.ID + ":1", "achado:" + tk.ID + ":1", intel.IDExterno(it), idMarcador}
 	if strings.Join(a.f.ordem, " ") != strings.Join(quer, " ") {
 		t.Fatalf("ordem/conteúdo: %v, quero %v", a.f.ordem, quer)
 	}
@@ -222,18 +219,18 @@ func TestReconciliaNaOrdemEIdempotente(t *testing.T) {
 			t.Fatalf("evidência bruta no texto buscável de %s", id)
 		}
 	}
-	if b, _ := json.Marshal(a.f.docs[quer[3]]); strings.Contains(string(b), "TEXTO-DO-ALVO") {
+	if b, _ := json.Marshal(a.f.docs[quer[2]]); strings.Contains(string(b), "TEXTO-DO-ALVO") {
 		t.Fatal("evidência do achado é da missão: não sai do cangaceiro")
 	}
-	for _, c := range a.f.docs[quer[0]].Categorias {
-		if c == "experiencia" {
+	for _, c := range a.f.docs[quer[0]].Categorias[1:] {
+		if c == "conhecimento" {
 			t.Fatal("tag livre não pode usar categoria reservada")
 		}
 	}
-	if s := a.f.docs[quer[2]].Subcolecao; s != "missao:"+tk.ID {
+	if s := a.f.docs[quer[1]].Subcolecao; s != "missao:"+tk.ID {
 		t.Fatalf("subcoleção do fato: %q", s)
 	}
-	if c := a.f.docs[quer[4]].Categorias; len(c) != 1 || c[0] != store.RagIntelKEV {
+	if c := a.f.docs[quer[3]].Categorias; len(c) != 1 || c[0] != store.RagIntelKEV {
 		t.Fatalf("categoria da inteligência: %v", c)
 	}
 	n := a.f.enviados
@@ -246,7 +243,6 @@ func TestReconciliaNaOrdemEIdempotente(t *testing.T) {
 
 	// Desligado: continua guardado, fora da base da coleção.
 	a.fo.Conhecimento.SetEnabled(k.ID, false)
-	a.fo.Experiencia.Delete(e.ID)
 	a.fo.Tarefas.Delete(tk.ID)
 	a.sync(t)
 	if a.base() != 2 || a.f.docs[quer[0]].Subcolecao != subDesativados {
@@ -261,8 +257,6 @@ func TestReconciliaNaOrdemEIdempotente(t *testing.T) {
 func TestReabreSoComAGaiola(t *testing.T) {
 	a := montar(t)
 	k := a.fo.Conhecimento.Add(store.Knowledge{Title: "IDOR", Category: "idor", Tags: []string{"a"}, Trigger: "g", Technique: "nulo\x00aqui", SourceURL: "https://x", Severity: "high", Enabled: true})
-	e := a.fo.Experiencia.Add(store.Experience{Title: "B", Technique: "t", Why: "w", Enabled: true, Examples: []store.ExperienceExample{{Hypothesis: "h", Evidence: "prova"}}})
-	e, _ = a.fo.Experiencia.Reinforce(e.ID)
 	a.fo.Inteligencia.SaveItems([]intel.Item{{Title: "aviso", URL: "https://y", Summary: "s", Published: "2026", CVEs: []string{"CVE-2026-2"}}})
 	it := a.fo.Inteligencia.Items(0)[0]
 	a.sync(t)
@@ -272,10 +266,8 @@ func TestReabreSoComAGaiola(t *testing.T) {
 	k.Technique = "nulo aqui"
 	k2, _ := a.fo.Conhecimento.Get(k.ID)
 	k2.Domain = k.Domain
-	e2, _ := a.fo.Experiencia.Get(e.ID)
-	e2.Domain = e.Domain
-	if !reflect.DeepEqual(k, k2) || !reflect.DeepEqual(e, e2) || !reflect.DeepEqual(it, a.fo.Inteligencia.Items(0)[0]) {
-		t.Fatalf("não voltou igual:\n%+v\n%+v\n%+v\n%+v", k, k2, e, e2)
+	if !reflect.DeepEqual(k, k2) || !reflect.DeepEqual(it, a.fo.Inteligencia.Items(0)[0]) {
+		t.Fatalf("não voltou igual:\n%+v\n%+v", k, k2)
 	}
 	if n := a.fo.Inteligencia.SaveItems([]intel.Item{{Title: "aviso", URL: "https://y"}}); n != 0 {
 		t.Fatal("coletar de novo o mesmo item não pode duplicar")
@@ -286,9 +278,7 @@ func TestMigraBaseLocal(t *testing.T) {
 	a := novoAmb(t)
 	db, _ := store.OpenDB(filepath.Join(a.dir, "c.db"))
 	ks, _ := store.OpenKnowledge(db, "")
-	es, _ := store.OpenExperience(db, "")
 	k := ks.Add(store.Knowledge{Title: "local", Technique: "t", Source: "teste", Enabled: true})
-	es.Add(store.Experience{Title: "local", Technique: "t", Enabled: true})
 	db.Close()
 	is, _ := intel.Open(filepath.Join(a.dir, "intel"))
 	is.SaveItems([]intel.Item{{Title: "exploit", URL: "https://z", Tags: []string{"exploit"}}})
@@ -305,19 +295,19 @@ func TestMigraBaseLocal(t *testing.T) {
 		t.Fatal("a base local tinha de continuar disponível")
 	}
 	a.sync(t)
-	if a.migrou != 1 || a.base() != 3 {
+	if a.migrou != 1 || a.base() != 2 {
 		t.Fatalf("migrou=%d docs=%d", a.migrou, a.base())
 	}
 	db2, _ := store.OpenDB(filepath.Join(a.dir, "c.db"))
 	defer db2.Close()
 	var n int
-	db2.QueryRow(`SELECT (SELECT count(*) FROM knowledge)+(SELECT count(*) FROM experience)`).Scan(&n)
+	db2.QueryRow(`SELECT count(*) FROM knowledge`).Scan(&n)
 	if _, err := os.Stat(filepath.Join(a.dir, "intel", "intel_items.jsonl")); n != 0 || err == nil {
 		t.Fatalf("sobrou base local: %d linhas, intel=%v", n, err)
 	}
 	a.reabrir(t)
 	a.sync(t)
-	if a.migrou != 1 || len(a.fo.Conhecimento.List()) != 1 || len(a.fo.Experiencia.List()) != 1 || len(a.fo.Inteligencia.Items(0)) != 1 {
+	if a.migrou != 1 || len(a.fo.Conhecimento.List()) != 1 || len(a.fo.Inteligencia.Items(0)) != 1 {
 		t.Fatal("depois de migrar, a base tem de vir da Gaiola")
 	}
 }

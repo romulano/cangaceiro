@@ -75,7 +75,6 @@ O que serve para missões futuras vive **só** na **Gaiola**, um serviço à par
 | base | onde mora | na coleção `cangaceiro` | id |
 |---|---|---|---|
 | conhecimento | Gaiola | categoria `conhecimento` (+ `conhecimento:<domínio>`) | `conhecimento:<id>` |
-| experiência | Gaiola | categoria `experiencia` (+ `experiencia:<domínio>`) | `experiencia:<id>` |
 | inteligência (CVEs, exploits, avisos) | Gaiola | `intel-kev`, `intel-exploit`, `intel-aviso` | `intel:<hash>` |
 | fatos e achados | cangaceiro, com espelho de busca | subcoleção isolada `missao:<task_id>` | `fato:<task>:<n>`, `achado:<task>:<n>` |
 | tarefas, status, documentos, tráfego, ativos, capacidades | cangaceiro | não vai | |

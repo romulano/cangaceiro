@@ -62,7 +62,6 @@ type Mission struct {
 	Notes       *NoteBox
 	Skills      *store.SkillStore
 	Knowledge   *store.KnowledgeStore
-	Experience  *store.ExperienceStore
 	// Integrations traz vulnerabilidades de código de sistemas externos (aba Integração).
 	Integrations *integ.Hub
 	Briefing     []BriefingFile
@@ -212,11 +211,9 @@ const oobHintZH = `带外交互收集器(工具 "oob_url" / "oob_poll")——你
 const knowledgeToolHint = `BASE DE CONHECIMENTO (ferramenta "knowledge") — padrões de ataque conhecidos (bug bounty, CVE).
 - Ao chegar numa superfície concreta (um endpoint, um parâmetro, um token JWT, um upload, um GraphQL), chame knowledge action=search com palavras-chave do alvo para puxar a TÉCNICA do padrão que se aplica, ANTES de atacar às cegas. NÃO existe um despejo da base no prompt — você BUSCA o que precisa.
 - Opcional: estreite com domain=<slug> (os domínios saem no MAPA do plano: active-directory, acesso-identidade, injecao, ssrf-redirect, arquivos-exec, api, cripto, logica-negocio, config-exposicao, rede-infra, binario, nuvem, ia-agentes, posexploracao, mobile, recon).
-- action=get <id> lê a entrada inteira; action=list mostra o índice.`
-
-const experienceToolHint = `EXPERIÊNCIA (ferramenta "experience") — técnicas de ATAQUE que o sistema JÁ comprovou antes, genéricas e reutilizáveis (pesam MAIS que a base de conhecimento, mas não são prova — confirme com o teste).
-- ANTES de atacar uma superfície, chame experience action=search com palavras-chave do alvo (opcionalmente domain=<slug> do MAPA): se já houve um caso assim, você recebe a técnica e as variações/bypasses que funcionaram — reproduza o caminho já validado em vez de redescobrir.
-- Ao COMPROVAR uma hipótese de ATAQUE, ou ao DESTRAVAR um ataque (um bypass de filtro, uma variação que fura o controle — ex.: SSRF que bloqueia 127.0.0.1 e o payload que fura o bloqueio), grave com experience action=add: título/gatilho/técnica/porquê GENÉRICOS (sem host, ip, token ou id da missão) + a hipótese como exemplo. NÃO grave recon/fingerprint — só o que É ou LEVA a um ataque. Uma curadoria generaliza e evita duplicata (pode anexar sua variação a uma experiência já existente).`
+- Item marcado "aprendido em missão" foi testado aqui por outro worker: comece por ele — mas não é prova, confirme com o teste.
+- action=get <id> lê a entrada inteira; action=list mostra o índice.
+- Ao COMPROVAR uma hipótese de ATAQUE, ou ao DESTRAVAR um ataque (um bypass de filtro, uma variação que fura o controle — ex.: SSRF que bloqueia 127.0.0.1 e o payload que fura o bloqueio), grave com action=add: título/gatilho/técnica/porquê GENÉRICOS (sem host, ip, token ou id da missão) + a hipótese testada. NÃO grave recon/fingerprint — só o que É ou LEVA a um ataque. Uma curadoria generaliza e evita duplicata.`
 
 func (m *Mission) capabilities(role string) string {
 	zh := m.zh()
@@ -230,21 +227,6 @@ func (m *Mission) capabilities(role string) string {
 		}
 		if _, ok := m.Tools.Get("oob_url"); ok {
 			parts = append(parts, pick(zh, oobHintZH, oobHint))
-		}
-	}
-	if m.Experience != nil && m.Experience.CountEnabled() > 0 {
-		if role == store.SkillWorker {
-			parts = append(parts, pick(zh, experienceToolHintZH, experienceToolHint))
-		}
-		if g := m.Experience.Guidance(role); g != "" {
-			parts = append(parts, g)
-		}
-	}
-	if m.Experience != nil && m.Experience.CountEnabled() == 0 && role == store.SkillWorker {
-		if m.Tools != nil {
-			if _, ok := m.Tools.Get("experience"); ok {
-				parts = append(parts, pick(zh, experienceToolHintZH, experienceToolHint))
-			}
 		}
 	}
 	if m.Knowledge != nil && m.Knowledge.CountEnabled() > 0 {
@@ -1062,12 +1044,10 @@ Regras:
 - A cada rodada, olhe os FATOS: marque "done" a hipótese que os fatos já CONFIRMARAM ou REFUTARAM
   (refutar é progresso — descarte e siga). Acrescente hipóteses novas que as pistas sugerirem.
 - Ao abrir uma superfície nova (endpoint, parâmetro, token, serviço, protocolo), cruze-a com o MAPA DA
-  EXPERIÊNCIA (técnicas que JÁ funcionaram — peso ALTO na priorização) e o MAPA DA BASE DE CONHECIMENTO:
-  os mapas trazem os DOMÍNIOS disponíveis (com contagem), não os itens — escolha os domínios que batem com
-  a superfície e levante a hipótese concreta deles; o worker puxa a técnica exata buscando na base
-  (knowledge/experience action=search, podendo estreitar com domain=<slug>). Não ataque às cegas ignorando
-  as bases. A EXPERIÊNCIA pesa mais que o conhecimento (já se provou aqui), mas NENHUMA das duas é veredito:
-  a hipótese ainda precisa do seu teste decisivo para confirmar.
+  BASE DE CONHECIMENTO: ele traz os DOMÍNIOS disponíveis (com contagem), não os itens — escolha os domínios
+  que batem com a superfície e levante a hipótese concreta deles; o worker puxa a técnica exata buscando na
+  base (knowledge action=search, podendo estreitar com domain=<slug>). Não ataque às cegas ignorando a base.
+  Ela NÃO é veredito: a hipótese ainda precisa do seu teste decisivo para confirmar.
 - Casamento de versão/CVE é só uma PISTA que VIRA hipótese; nunca confirmação. Confirmar exige
   DISPARAR o teste de verdade e obter prova reproduzível — não vale consultar base de CVE nem comparar
   número de patch.
@@ -1340,7 +1320,7 @@ Regras:
   escopo: NUNCA monte o endereço por partes/concatenação, em base64 ou com \x para passar, nem rode um
   script que faça isso. Bloqueou → PARE essa direção e diga no veredito; não é um filtro do alvo para
   furar. (Furar o filtro DO ALVO é ataque legítimo e vale aprender; burlar o PORTÃO do próprio sistema,
-  não.) E NUNCA grave com experience action=add uma lição de como contornar o portão/escopo.
+  não.) E NUNCA grave com knowledge action=add uma lição de como contornar o portão/escopo.
 - Vá DIRETO ao teste decisivo da hipótese — nada de recon/fuzzing amplo para DESCOBRIR novas
   superfícies (isso é do planner) —, mas ESGOTE ESSE teste antes de refutar. Variar codificação,
   método, parâmetro, caminho e IDENTIDADE NÃO é varredura às cegas: é esgotar o teste decisivo. Iterar
@@ -1357,15 +1337,14 @@ Regras:
   caminho é: web_search do advisory/write-up/PoC da CVE para obter o MECANISMO (endpoint, parâmetro,
   payload), reproduzir o disparo no alvo com http_request/bash e, se faltar ferramenta, forjar um
   explorador dedicado (forge_program). Enquanto não disparou de verdade, o veredito é INCONCLUSIVO.
-- CONSULTE AS BASES antes de improvisar: no início do passo, puxe o que já se sabe sobre a hipótese —
-  primeiro a EXPERIÊNCIA (experience action=search: técnicas/bypasses que JÁ funcionaram em casos assim —
-  reproduza o caminho validado), depois a BASE DE CONHECIMENTO (knowledge action=search: a técnica, as
-  variações que esgotam a classe, o oráculo esperado). Siga o que achar e registre a técnica aplicada; o
-  passo que ignora as bases tende a parar na primeira tentativa.
+- CONSULTE A BASE antes de improvisar: no início do passo, puxe o que já se sabe sobre a hipótese —
+  knowledge action=search traz a técnica, as variações que esgotam a classe e o oráculo esperado; comece
+  pelo que estiver marcado "aprendido em missão" (já testado aqui). Siga o que achar e registre a técnica
+  aplicada; o passo que ignora a base tende a parar na primeira tentativa.
 - APRENDA COM O QUE COMPROVAR: se você CONFIRMAR uma hipótese de ATAQUE, ou DESTRAVAR um ataque (um bypass
   de filtro, uma variação que fura o controle — ex.: SSRF que bloqueava 127.0.0.1 e o payload que furou o
-  bloqueio), grave a lição com experience action=add — título/gatilho/técnica/porquê GENÉRICOS (sem host,
-  ip, token nem id da missão) e a hipótese como exemplo. NÃO grave recon/fingerprint; só o que É ou LEVA a
+  bloqueio), grave a lição com knowledge action=add — título/gatilho/técnica/porquê GENÉRICOS (sem host,
+  ip, token nem id da missão) e a hipótese testada. NÃO grave recon/fingerprint; só o que É ou LEVA a
   um ataque. É assim que o sistema melhora de uma missão para a próxima.
 - PROFUNDIDADE em controle de acesso / separação de privilégio (em QUALQUER camada: endpoint web, share
   SMB, objeto de AD, papel IAM, registro de banco): nunca conclua "sem acesso indevido / sem vazamento"
@@ -1465,11 +1444,9 @@ const arsenalForgeHintZH = `军火库 + 锻造 —— 现成和定制的工具�
 
 const knowledgeToolHintZH = `知识库(工具 "knowledge")—— 已知攻击模式(赏金、CVE)。
 - 一碰到具体攻击面(端点、参数、JWT、上传、GraphQL)，先用 knowledge action=search 以目标关键词拉出适用模式的"手法"，再动手，别盲打。
-- action=get <id> 读整条；action=list 看索引。`
-
-const experienceToolHintZH = `经验库(工具 "experience")—— 系统此前【实战验证过】的攻击手法，通用且可复用(在决策中比知识库权重更高，但不是证据——仍需用测试确认)。
-- 攻击某个面之前，先用 experience action=search 以目标关键词查：若有类似案例，会给出已奏效的手法与各种变体/绕过，直接复用已验证的路径，而不是重新摸索。
-- 一旦【证实】一个攻击假设，或【打通】了一次攻击(绕过某过滤、用某变体穿过防护——如 SSRF 封了 127.0.0.1 而某 payload 绕过了),就用 experience action=add 记录：标题/触发条件/手法/原因都要【通用】(不含本次任务的主机、IP、token、id)，并把该假设作为示例。不要记录侦察/指纹——只记录"是攻击"或"通向攻击"的。会有一次 LLM 策展做通用化并去重(可能把你的变体追加到已有经验上)。`
+- 标有"aprendido em missão"的条目是本系统在以往任务中实测过的:优先从它入手——但不是证据，仍需用测试确认。
+- action=get <id> 读整条；action=list 看索引。
+- 一旦【证实】一个攻击假设，或【打通】了一次攻击(绕过某过滤、用某变体穿过防护)，就用 action=add 记录：标题/触发条件/手法/原因都要【通用】(不含本次任务的主机、IP、token、id)，并附上所测试的假设。不要记录侦察/指纹——只记录"是攻击"或"通向攻击"的。会有一次 LLM 策展做通用化并去重。`
 
 const plannerSystemZH = `你是一个授权渗透测试系统的"规划者"。按【假设流水线】(ARTEX 风格)工作，而不是枚举清单：
 
@@ -1546,8 +1523,8 @@ func (m *Mission) runWorker(ctx context.Context, goal string, step Step, tag str
 	return v != "", v, objectiveMetIn(text)
 }
 
-// retrievedForHyp faz a recuperação AUTOMÁTICA (estilo RAG) da base: busca na
-// EXPERIÊNCIA e no CONHECIMENTO pela hipótese (estreitando pelo domínio derivado) e na
+// retrievedForHyp faz a recuperação AUTOMÁTICA (estilo RAG) da base: busca no
+// CONHECIMENTO pela hipótese (estreitando pelo domínio derivado) e na
 // memória isolada da MISSÃO em curso, e injeta os poucos itens mais relevantes já no input do worker — assim ele
 // NÃO depende de lembrar de chamar a ferramenta. O texto entra enquadrado como PISTA
 // (não veredito): a hipótese ainda exige o teste decisivo.
@@ -1560,23 +1537,18 @@ func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
 	if domain == store.DomainOther {
 		domain = ""
 	}
-	var exp, kno, mis []string
-	if m.Experience != nil && m.Experience.CountEnabled() > 0 {
-		hits := m.Experience.Buscar(ctx, query, domain, 2, true)
-		if len(hits) == 0 && domain != "" {
-			hits = m.Experience.Buscar(ctx, query, "", 2, true)
-		}
-		for _, e := range hits {
-			exp = append(exp, "• "+e.Title+" — "+firstLineN(store.StripGateEvasion(e.Technique), 240))
-		}
-	}
+	var kno, mis []string
 	if m.Knowledge != nil && m.Knowledge.CountEnabled() > 0 {
-		hits := m.Knowledge.Buscar(ctx, query, domain, 2, true)
+		hits := m.Knowledge.Buscar(ctx, query, domain, 4, true)
 		if len(hits) == 0 && domain != "" {
-			hits = m.Knowledge.Buscar(ctx, query, "", 2, true)
+			hits = m.Knowledge.Buscar(ctx, query, "", 4, true)
 		}
 		for _, k := range hits {
-			kno = append(kno, "• "+k.Title+" — "+firstLineN(k.Technique, 240))
+			l := "• " + k.Title
+			if k.Source == store.KnowledgeLearned {
+				l += pick(m.zh(), " [以往任务实测]", " [aprendido em missão]")
+			}
+			kno = append(kno, l+" — "+firstLineN(store.StripGateEvasion(k.Technique), 240))
 		}
 	}
 	if m.Store != nil {
@@ -1590,7 +1562,7 @@ func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
 		}
 	}
 	integHits := m.integrationForHyp(ctx, query)
-	if len(exp) == 0 && len(kno) == 0 && len(mis) == 0 && len(integHits) == 0 {
+	if len(kno) == 0 && len(mis) == 0 && len(integHits) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -1598,10 +1570,6 @@ func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
 		b.WriteString("\n\n== 为此假设自动检索到的资料(线索,非结论;仍需决定性测试) ==")
 	} else {
 		b.WriteString("\n\n== MATERIAL RECUPERADO PARA ESTA HIPÓTESE (pista, não veredito; ainda exige o teste decisivo) ==")
-	}
-	if len(exp) > 0 {
-		b.WriteString(pick(m.zh(), "\n经验(已在本系统验证过,权重更高):\n", "\nEXPERIÊNCIA (já comprovada aqui — peso maior):\n"))
-		b.WriteString(strings.Join(exp, "\n"))
 	}
 	if len(kno) > 0 {
 		b.WriteString(pick(m.zh(), "\n知识库:\n", "\nCONHECIMENTO:\n"))
@@ -1616,7 +1584,7 @@ func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
 		b.WriteString(strings.Join(integHits, "\n"))
 		b.WriteString(pick(m.zh(), "\n(用 framework_intel action=get id=<id> 看完整条目。)", "\n(framework_intel action=get id=<id> traz o item completo, com sinal externo e PoC.)"))
 	}
-	b.WriteString(pick(m.zh(), "\n(用 experience/knowledge action=search 看完整条目。)", "\n(use experience/knowledge action=search para o item completo.)"))
+	b.WriteString(pick(m.zh(), "\n(用 knowledge action=search 看完整条目。)", "\n(use knowledge action=search para o item completo.)"))
 	return b.String()
 }
 
