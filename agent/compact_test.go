@@ -81,6 +81,33 @@ func TestMaybeCompactResume(t *testing.T) {
 	}
 }
 
+func TestMaybeCompactUltimaMensagemGigante(t *testing.T) {
+	// Regressão (compact.go): se a ÚLTIMA mensagem sozinha estoura o recentBudget,
+	// o laço de orçamento saía com s == len(history) e o maybeCompact estourava o
+	// índice ("index out of range") na verificação de 'tool' órfã logo abaixo.
+	// Agora mantém ao menos a última mensagem no bloco recente e não entra em pânico.
+	c := &capChatter{reply: "RESUMO: ok. PRÓXIMO PASSO: seguir."}
+	a := &Agent{LLM: c, CompactK: 2000}
+	h := []llm.Message{{Role: "user", Content: "TAREFA: valide X"}}
+	for i := 0; i < 6; i++ {
+		h = append(h, llm.Message{Role: "assistant", Content: fmt.Sprintf("passo %d %s", i, strings.Repeat("a ", 100))})
+		h = append(h, llm.Message{Role: "tool", Name: "bash", Content: fmt.Sprintf("saida %d %s", i, strings.Repeat("b ", 100))})
+	}
+	// Última mensagem gigante: sozinha maior que recentBudget = max(CompactK/2, 2000).
+	h = append(h, llm.Message{Role: "assistant", Content: "FINAL " + strings.Repeat("z", 12000)})
+	a.history = h
+	before := estTotal(a.history)
+	a.maybeCompact(context.Background()) // não deve entrar em pânico
+	after := estTotal(a.history)
+	if after >= before {
+		t.Fatalf("deveria compactar o miolo mesmo com última mensagem gigante: %d → %d", before, after)
+	}
+	// A última mensagem gigante é preservada como bloco recente (não descartada).
+	if last := a.history[len(a.history)-1]; !strings.HasPrefix(last.Content, "FINAL ") {
+		t.Errorf("última mensagem (recente) deveria ser preservada, veio: %q", truncate(last.Content, 30))
+	}
+}
+
 func TestMaybeCompactFallback(t *testing.T) {
 	c := &capChatter{err: fmt.Errorf("sem rede")}
 	a := &Agent{LLM: c, CompactK: 2000}

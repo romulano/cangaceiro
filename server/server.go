@@ -20,6 +20,7 @@ import (
 	"cangaceiro/integ"
 	"cangaceiro/intel"
 	"cangaceiro/llm"
+	"cangaceiro/ponte"
 	"cangaceiro/rag"
 	"cangaceiro/report"
 	"cangaceiro/store"
@@ -45,8 +46,8 @@ type Server struct {
 	Knowledge    *store.KnowledgeStore
 	Experience   *store.ExperienceStore
 	Gaiola       *rag.Gaiola
-	Plugins      *store.PluginStore
 	Integrations *integ.Hub
+	Ponte        *ponte.API
 	Settings     *store.SettingsStore
 	ProgsDir     string
 	Mod          *Modifier
@@ -77,6 +78,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/mission/note", s.handleMissionNote)
 	mux.HandleFunc("/api/scope/add", s.handleScopeAdd)
 	mux.HandleFunc("/api/events", s.handleEvents)
+	mux.HandleFunc("/api/events/history", s.handleEventsHistory)
 	mux.HandleFunc("/api/report", s.handleReport)
 	mux.HandleFunc("/api/tasks", s.handleTasks)
 	mux.HandleFunc("/api/tasks/cancel", s.handleTaskCancel)
@@ -124,10 +126,6 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/experience/delete", s.handleExperienceDelete)
 	mux.HandleFunc("/api/experience/purge", s.handleExperiencePurge)
 	mux.HandleFunc("/api/programs", s.handlePrograms)
-	mux.HandleFunc("/api/plugins", s.handlePlugins)
-	mux.HandleFunc("/api/plugins/update", s.handlePluginUpdate)
-	mux.HandleFunc("/api/plugins/toggle", s.handlePluginToggle)
-	mux.HandleFunc("/api/plugins/delete", s.handlePluginDelete)
 	mux.HandleFunc("/api/integrations", s.handleIntegrations)
 	mux.HandleFunc("/api/integrations/connect", s.handleIntegrationConnect)
 	mux.HandleFunc("/api/integrations/test", s.handleIntegrationTest)
@@ -136,6 +134,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/integrations/items", s.handleIntegrationItems)
 	mux.HandleFunc("/api/integrations/item", s.handleIntegrationItem)
 	mux.HandleFunc("/api/integrations/contract", s.handleIntegrationContract)
+	mux.HandleFunc("/api/ponte", s.handlePonte)
+	mux.HandleFunc("/api/ponte/revogar", s.handlePonteRevogar)
+	mux.HandleFunc("/api/ponte/missoes", s.handlePonteMissoes)
+	mux.HandleFunc("/api/ponte/previa", s.handlePontePrevia)
 	mux.HandleFunc("/api/intel/sources", s.handleIntelSources)
 	mux.HandleFunc("/api/intel/sources/delete", s.handleIntelDelete)
 	mux.HandleFunc("/api/intel/sources/toggle", s.handleIntelToggle)
@@ -653,6 +655,19 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// handleEventsHistory devolve o log completo (última execução) de uma missão,
+// para o cliente reconstruir o chat/runs/geral ao abrir ou recarregar a tela —
+// o stream ao vivo só reenvia um buraco pequeno de linhas recentes.
+func (s *Server) handleEventsHistory(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("task"))
+	lines, seq := s.Hub.MissionLog(id)
+	if lines == nil {
+		lines = []string{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"lines": lines, "seq": seq})
 }
 
 type addSourceReq struct {

@@ -3,6 +3,9 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -342,7 +345,7 @@ func (p *Proxy) record(method, url, host string, status int, reqH http.Header, r
 		ReqHeaders:  flattenHeaders(reqH),
 		ReqBody:     recBody(reqBody, reqTotal),
 		RespHeaders: flattenHeaders(respH),
-		RespBody:    recBody(respBody, respTotal),
+		RespBody:    recBodyDecoded(respH, respBody, respTotal),
 		RespLen:     int(respTotal),
 		Truncated:   trunc,
 		OffScope:    offScope,
@@ -400,6 +403,57 @@ func recBody(prefix []byte, total int64) string {
 		return string(prefix) + fmt.Sprintf("…[truncado na gravação: %d de %d bytes; o cliente recebeu o corpo inteiro]", len(prefix), total)
 	}
 	return string(prefix)
+}
+
+// recBodyDecoded é o recBody da RESPOSTA, mas legível: quando o alvo respondeu
+// comprimido (gzip/deflate), grava o texto descomprimido. Só a CÓPIA gravada muda —
+// o cliente continua recebendo os bytes originais. Sem isto o binário virava texto
+// inválido no JSONL (bytes trocados por U+FFFD) e a resposta se perdia de vez.
+// O descomprimido também para em maxBodyRecord: uma bomba de compressão não infla o
+// registro. Codificação desconhecida (br, zstd) ou corpo inválido: grava como veio.
+func recBodyDecoded(h http.Header, prefix []byte, total int64) string {
+	dec, whole, ok := decodeBody(h.Get("Content-Encoding"), prefix)
+	if !ok {
+		return recBody(prefix, total)
+	}
+	if !whole || total > int64(len(prefix)) {
+		return string(dec) + fmt.Sprintf("…[truncado na gravação: %d bytes descomprimidos de uma resposta comprimida de %d; o cliente recebeu o corpo inteiro]", len(dec), total)
+	}
+	return string(dec)
+}
+
+// decodeBody descomprime até maxBodyRecord bytes. whole=false quando sobrou conteúdo
+// (limite atingido ou corpo cortado no meio); ok=false quando não deu para decodificar nada.
+func decodeBody(enc string, b []byte) (out []byte, whole, ok bool) {
+	if len(b) == 0 {
+		return nil, false, false
+	}
+	var rd io.Reader
+	switch strings.ToLower(strings.TrimSpace(enc)) {
+	case "gzip", "x-gzip":
+		zr, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return nil, false, false
+		}
+		rd = zr
+	case "deflate":
+		// Na prática "deflate" vem com cabeçalho zlib (RFC) ou cru.
+		if zr, err := zlib.NewReader(bytes.NewReader(b)); err == nil {
+			rd = zr
+		} else {
+			rd = flate.NewReader(bytes.NewReader(b))
+		}
+	default:
+		return nil, false, false
+	}
+	out, err := io.ReadAll(io.LimitReader(rd, maxBodyRecord+1))
+	if len(out) == 0 && err != nil {
+		return nil, false, false
+	}
+	if len(out) > maxBodyRecord {
+		return out[:maxBodyRecord], false, true
+	}
+	return out, err == nil, true
 }
 
 func flattenHeaders(h http.Header) map[string]string {

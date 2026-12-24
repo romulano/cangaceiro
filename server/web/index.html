@@ -177,14 +177,53 @@ tr:hover td{background:var(--accent)}
 [data-theme="light"] #v-console{background:#0b0d10;color:#e6e9ee}
 .a30{color:#b8bcc4}.a31{color:#fb7185}.a32{color:#34d399}.a33{color:#fbbf24}.a34{color:#60a5fa}.a35{color:#c084fc}.a36{color:#22d3ee}.a90{color:#6b7280}
 
-#graph-wrap{height:100%;overflow:auto}
-.glegend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--muted-fg);padding:8px 2px}
-.gline{display:inline-flex;align-items:center;gap:6px}
-.gkey{width:16px;height:0;border-top:2px solid}
-.gnode{cursor:grab;touch-action:none}
-.gnode:active,.gnode.dragging{cursor:grabbing}
-.gnode.dragging .gbox{stroke-width:2.5;filter:drop-shadow(0 2px 6px rgba(0,0,0,.35))}
-.gnode text{pointer-events:none;user-select:none}
+#graph-wrap{position:absolute;inset:0;overflow:hidden;background:
+  radial-gradient(circle at 1px 1px, color-mix(in srgb,var(--muted-fg) 22%,transparent) 1px, transparent 0) 0 0/22px 22px;}
+.rf-pane{position:absolute;inset:0;overflow:hidden;cursor:grab;touch-action:none}
+.rf-pane.panning{cursor:grabbing}
+.rf-viewport{position:absolute;top:0;left:0;transform-origin:0 0;will-change:transform}
+.rf-edges{position:absolute;top:0;left:0;overflow:visible;width:1px;height:1px;pointer-events:none}
+.rf-edge{fill:none;stroke-width:1.5;opacity:.75}
+.rf-edge.dim{opacity:.12}
+.rf-node{position:absolute;top:0;left:0;background:var(--card);border:1px solid var(--border);
+  border-radius:12px;padding:9px 11px 10px;box-shadow:0 1px 2px rgba(0,0,0,.25);cursor:grab;
+  overflow:hidden;display:flex;flex-direction:column;gap:5px;transition:box-shadow .12s,border-color .12s}
+.rf-node::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--nc)}
+.rf-node:hover{border-color:var(--nc);box-shadow:0 4px 16px rgba(0,0,0,.35)}
+.rf-node.dragging{box-shadow:0 10px 28px rgba(0,0,0,.5);z-index:5}
+.rf-node.dim{opacity:.25}
+.rf-head{display:flex;align-items:center;gap:7px;min-width:0}
+.rf-ic{flex:none;width:18px;height:18px;border-radius:5px;background:var(--nc);color:#0a0a0a;
+  display:grid;place-items:center;font-size:11px;font-weight:700}
+.rf-ty{font-family:var(--mono);font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted-fg);white-space:nowrap}
+.rf-badge{margin-left:auto;font-size:9px;padding:1px 6px;border-radius:999px;border:1px solid var(--nc);
+  color:var(--nc);white-space:nowrap;font-family:var(--mono)}
+.rf-title{font-size:11.5px;line-height:1.32;color:var(--fg);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rf-node[data-type="goal"]{--nc:var(--ok)}
+.rf-node[data-type="hypothesis"]{--nc:var(--intent)}
+.rf-node[data-type="fact"]{--nc:var(--med)}
+.rf-node[data-type="finding"]{--nc:var(--crit)}
+.rf-node[data-type="capability"]{--nc:var(--info)}
+/* legend */
+.rf-legend{position:absolute;top:12px;left:12px;z-index:6;background:color-mix(in srgb,var(--card) 88%,transparent);
+  backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:12px;padding:10px 12px;
+  display:flex;flex-direction:column;gap:8px;box-shadow:0 6px 20px rgba(0,0,0,.3);max-width:70vw}
+.rf-lg-row{display:flex;gap:12px;flex-wrap:wrap}
+.rf-lg-i{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--fg)}
+.rf-lg-sq{width:16px;height:16px;border-radius:5px;background:var(--c);color:#0a0a0a;display:grid;place-items:center;font-size:10px;font-weight:700}
+.rf-lg-ln{width:20px;height:0;border-top:2.5px solid var(--c)}
+.rf-lg-sep{height:1px;background:var(--border);margin:1px 0}
+/* controls */
+.rf-controls{position:absolute;left:12px;bottom:12px;z-index:6;display:flex;flex-direction:column;
+  border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--card);box-shadow:0 6px 20px rgba(0,0,0,.3)}
+.rf-controls button{width:32px;height:32px;border:none;border-bottom:1px solid var(--border);background:var(--card);
+  color:var(--fg);font-size:15px;display:grid;place-items:center;cursor:pointer}
+.rf-controls button:last-child{border-bottom:none}
+.rf-controls button:hover{background:var(--accent)}
+/* minimap */
+.rf-minimap{position:absolute;right:12px;bottom:12px;z-index:6;width:200px;height:132px;
+  border:1px solid var(--border);border-radius:10px;overflow:hidden;background:color-mix(in srgb,var(--card) 92%,transparent);box-shadow:0 6px 20px rgba(0,0,0,.3)}
+.rf-mm-vp{fill:color-mix(in srgb,var(--intent) 16%,transparent);stroke:var(--intent);stroke-width:1.5}
 
 .drawer{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;padding:24px}
 .drawer.open{display:flex}
@@ -240,6 +279,11 @@ tr:hover td{background:var(--accent)}
 .railitem.active{background:color-mix(in srgb,var(--info) 14%,transparent)}
 .railitem .rico{flex:none;width:16px;display:grid;place-items:center}
 .railitem .rtitle{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.runfilt{display:flex;flex-wrap:wrap;gap:4px;padding:0 8px 6px}
+.runfilt button{font:inherit;font-size:10.5px;line-height:1;cursor:pointer;border:1px solid var(--border);background:var(--card);color:var(--muted-fg);border-radius:999px;padding:4px 8px;display:inline-flex;gap:4px;align-items:center}
+.runfilt button:hover{background:var(--accent)}
+.runfilt button.on{background:color-mix(in srgb,var(--info) 16%,transparent);border-color:var(--info);color:var(--fg)}
+.runfilt button .fc{opacity:.65;font-variant-numeric:tabular-nums}
 .rico .st{font-size:12px;font-weight:700}
 .rico .st.d{color:var(--ok)} .rico .st.r{color:var(--muted-fg)} .rico .st.x{color:var(--crit)}
 .rico .gi{color:var(--muted-fg)}
@@ -447,6 +491,7 @@ select.inp{appearance:auto}
 <div class="drawer" id="drawer"><div class="scrim" data-close></div><div class="panel"><button class="iconbtn closex" data-close>✕</button><div id="drawer-body"></div></div></div>
 <div class="modal" id="modal"><div class="scrim" data-mclose></div><div class="mbox"><div id="modal-title" class="mtitle"></div><div id="modal-body" class="mbody"></div><div id="modal-btns" class="mbtns"></div></div></div>
 
+<script src="ponte.js"></script>
 <script>
 "use strict";
 const $=(s,r=document)=>r.querySelector(s);
@@ -464,11 +509,13 @@ const S={
   plan:[], rawlines:[], findings:[], assets:[], facts:[], traffic:[],
   intel:{sources:[],items:[],busy:false},
   proxies:[], vpns:[], programs:[], proxyActive:'', vpnActive:'',
-  tasks:[], profiles:[], skills:[], knowledge:[], experience:[], plugins:[], inConns:[], inCatalog:[], inLookup:null, inWarn:[], tasksPending:0, curTaskId:'', curTaskGoal:'', noteDraft:'',
+  tasks:[], profiles:[], skills:[], knowledge:[], experience:[], inConns:[], inCatalog:[], inLookup:null, inWarn:[], tasksPending:0, curTaskId:'', curTaskGoal:'', noteDraft:'',
   nav:'tasks', openTaskId:'', openTask:null, streamTaskId:'', archive:{},
-  channels:{}, activeCh:'geral', runSeq:0, tagRun:{}, curRun:null, phase:'idle', curPlanRound:null, gateOpenId:'', gateEdited:false, gateEditedFor:'',
+  channels:{}, activeCh:'geral', runSeq:0, tagRun:{}, curRun:null, phase:'idle', curPlanRound:null, gateOpenId:'', gateEdited:false, gateEditedFor:'', runFilter:'all',
+  seqSeen:0, _hydrating:'', _liveHydrated:'', _booted:false,
 };
 let chSeq=0;
+let replaying=false;
 let lineDirty=new Set();
 let composerRunning=null;
 let stickBottom=true;
@@ -522,7 +569,6 @@ function renderSidebar(){
   const items=[
     {nav:'tasks',ic:'🗂️',label:'Tarefas',cnt:(S.tasksPending>0?S.tasksPending:null)},
     {nav:'arsenal',ic:'🧰',label:'Arsenal',cnt:null},
-    {nav:'plugins',ic:'🪛',label:'Plugins',cnt:null},
     {nav:'proxy',ic:'🛰️',label:'Proxy',cnt:null},
     {nav:'vpn',ic:'🔒',label:'VPN',cnt:null},
     {nav:'llm',ic:'🧬',label:'LLM',cnt:null},
@@ -557,7 +603,6 @@ function route(){
   if(S.nav==='proxy'){ c.innerHTML='<div class="view" id="vv"></div>'; renderProxy($('#vv')); return; }
   if(S.nav==='vpn'){ c.innerHTML='<div class="view" id="vv"></div>'; renderVPN($('#vv')); return; }
   if(S.nav==='arsenal'){ c.innerHTML='<div class="view" id="vv"></div>'; renderArsenal($('#vv')); return; }
-  if(S.nav==='plugins'){ c.innerHTML='<div class="view" id="vv"></div>'; renderPlugins($('#vv')); return; }
   if(S.nav==='task'&&S.openTaskId){ renderTaskDetail(); return; }
   S.nav='tasks';
   c.innerHTML='<div class="view" id="vv"></div>'; renderTasks($('#vv'));
@@ -689,7 +734,6 @@ function parseHash(){
   else if(h==='#/proxy'){ S.nav='proxy'; S.openTaskId=''; }
   else if(h==='#/vpn'){ S.nav='vpn'; S.openTaskId=''; }
   else if(h==='#/arsenal'){ S.nav='arsenal'; S.openTaskId=''; }
-  else if(h==='#/plugins'){ S.nav='plugins'; S.openTaskId=''; }
   else { S.nav='tasks'; S.openTaskId=''; }
 }
 function taskQ(sep){ return S.openTaskId?((sep||'?')+'task='+encodeURIComponent(S.openTaskId)):''; }
@@ -697,7 +741,7 @@ function isLiveTask(){ return !!S.openTaskId && S.openTaskId===S.streamTaskId; }
 function VC(){
   if(isLiveTask()) return {channels:S.channels, live:true, get activeCh(){return S.activeCh;}, set activeCh(v){S.activeCh=v;}};
   const a=S.openTaskId&&S.archive[S.openTaskId];
-  if(a) return {channels:a.channels, live:false, get activeCh(){return a.activeCh;}, set activeCh(v){a.activeCh=v;}};
+  if(a&&!a.empty) return {channels:a.channels, live:false, get activeCh(){return a.activeCh;}, set activeCh(v){a.activeCh=v;}};
   return null;
 }
 function planView(){ return isLiveTask()?S.plan:[]; }
@@ -821,7 +865,7 @@ function routeLine(raw){
       }
       delete S.archive[id];
       S.streamTaskId=id; S.goal=goal;
-      S.plan=[];S.steps=[];S.lanes={};S.order=[];lane('planner');S.rawlines=[];S.round=0;S.total=0;S.current='planner';S.graphPos={};
+      S.plan=[];S.steps=[];S.lanes={};S.order=[];lane('planner');S.rawlines=[];S.round=0;S.total=0;S.current='planner';S.graphPos={};S.rfView=null;
       initChannels(); push('geral',{role:'user',kind:'text',text:goal}); push('geral',{role:'system',kind:'note',text:'tarefa iniciada'}); lineDirty.add('geral');
       if(S.nav==='task'&&activeTab==='transcript')renderTranscript(); return; }
     if(/■\s*encerrada/.test(body)){ concludeRunning('done'); S.phase='idle'; }
@@ -883,7 +927,8 @@ function attachDetail(tag,json){
   for(let i=c.msgs.length-1;i>=0;i--){ const x=c.msgs[i]; if(x.kind==='toolcall'&&x.tool===d.tool&&!x.detail){ x.detail=d; break; } }
   if(S.nav==='task'&&activeTab==='transcript'&&isLiveTask()&&S.activeCh===chId)paintStreamFull();
 }
-function onLine(raw){
+function onLine(raw, seq){
+  if(seq){ if(seq<=S.seqSeen)return; S.seqSeen=seq; }
   const dm=stripAnsi(raw).match(/^(?:\[([^\]]+)\]\s?)?\s*⇢\s(\{.*\})\s*$/);
   if(dm){ attachDetail(dm[1],dm[2]); return; }
   S.rawlines.push(raw); if(S.rawlines.length>4000)S.rawlines.shift();
@@ -896,6 +941,7 @@ function onLine(raw){
   }
   lineDirty=new Set();
   routeLine(raw);
+  if(replaying)return;
   if(S.nav==='task'&&activeTab==='transcript'&&S.openTaskId===S.streamTaskId){ paintRail(); if(lineDirty.has(S.activeCh))paintStreamFull(); }
   if(S.nav==='task'&&activeTab==='console'&&isLiveTask())renderConsoleIncremental(raw);
   if(S.nav==='task'&&isLiveTask()&&['graph','activity','overview','gate'].includes(activeTab))scheduleRender();
@@ -905,6 +951,41 @@ let rt=null, mouseDown=false;
 document.addEventListener('pointerdown',()=>{mouseDown=true;},true);
 document.addEventListener('pointerup',()=>{mouseDown=false;},true);
 function scheduleRender(){ if(rt)return; rt=setTimeout(function tick(){ if(mouseDown){rt=setTimeout(tick,500);return;} rt=null; render(); },2000); }
+
+// hydrateFromLog reconstrói os canais (geral/planner/forja/runs) de uma missão a
+// partir do seu log completo em disco, replayando as MESMAS linhas pelo mesmo
+// parser do stream. Sem isto, sair e voltar à tela (ou recarregar) perde os runs
+// porque o stream ao vivo só reenvia ~200 linhas. opts.live=true aplica direto em
+// S.channels e fixa a marca d'água do seq; caso contrário devolve um snapshot
+// isolado para guardar em S.archive[taskId].
+async function hydrateFromLog(taskId, opts){
+  opts=opts||{};
+  if(!taskId)return null;
+  let j=null;
+  try{ const r=await fetch('/api/events/history?task='+encodeURIComponent(taskId),{credentials:'same-origin'}); if(r.ok)j=await r.json(); }catch(e){}
+  const lines=(j&&Array.isArray(j.lines))?j.lines:[];
+  const KEYS=['channels','activeCh','runSeq','tagRun','curRun','phase','curPlanRound','streamTaskId','goal','plan','steps','lanes','order','rawlines','round','total','current','graphPos','rfView','nav'];
+  const SAVE={}; KEYS.forEach(k=>SAVE[k]=S[k]);
+  const saveChSeq=chSeq, saveDirty=lineDirty, saveReplaying=replaying;
+  replaying=true; S.nav='_replay';
+  initChannels();
+  S.plan=[];S.steps=[];S.lanes={};S.order=[];lane('planner');S.rawlines=[];S.round=0;S.total=0;S.current='planner';S.phase='idle';
+  const goal=(S.openTask&&S.openTask.goal)||'';
+  if(goal)push('geral',{role:'user',kind:'text',text:goal});
+  if(!opts.live)push('geral',{role:'system',kind:'note',text:'— transcrição reconstruída do log da missão —'});
+  for(const ln of lines){ try{ onLine(ln); }catch(e){} }
+  if(!opts.live)concludeRunning('done');
+  const builtCh=S.channels, builtAct=(SAVE.activeCh&&S.channels[SAVE.activeCh])?SAVE.activeCh:'geral';
+  const hasContent = Object.values(builtCh).some(c=>c.section==='runs') || (builtCh.geral&&builtCh.geral.msgs.length>2);
+  // restaura o estado ao vivo
+  KEYS.forEach(k=>S[k]=SAVE[k]); chSeq=saveChSeq; lineDirty=saveDirty; replaying=saveReplaying;
+  if(opts.live){
+    S.channels=builtCh; S.activeCh=builtAct;
+    if(j&&typeof j.seq==='number'&&j.seq>S.seqSeen)S.seqSeen=j.seq;
+    return {channels:builtCh, activeCh:builtAct, built:true};
+  }
+  return hasContent?{channels:builtCh, activeCh:builtAct, built:true}:null;
+}
 
 function render(){
   const m=$('#main'); const v=activeTab; if(!m)return;
@@ -937,9 +1018,20 @@ function renderTranscript(){
   const vc=VC();
   if(!vc){
     const everRan = !!t.status && t.status!=='queued';
+    const id=S.openTaskId;
+    if(everRan && id && !S.archive[id] && S._hydrating!==id){
+      S._hydrating=id;
+      m.innerHTML=`<div class="view"><div class="empty"><div class="big">◎</div><div>Reconstruindo o chat a partir do log da missão…</div></div></div>`;
+      hydrateFromLog(id).then(built=>{
+        if(S._hydrating===id)S._hydrating='';
+        S.archive[id]=built||{channels:{},activeCh:'geral',built:true,empty:true};
+        if(S.nav==='task'&&activeTab==='transcript'&&S.openTaskId===id)renderTranscript();
+      });
+      return;
+    }
     m.innerHTML=`<div class="view"><div class="empty"><div class="big">◎</div><div><b>Chat ao vivo só durante a execução desta tarefa.</b><br>${
       t.status==='queued'?'Esta tarefa está na fila. O chat aparece quando ela começar a rodar.'
-      : everRan?'Esta tarefa não está transmitindo agora. O que ela descobriu está nas abas Achados, Fatos, Tráfego e Laudo.'
+      : everRan?'Esta tarefa não está transmitindo agora, e não há log para reconstruir o chat. O que ela descobriu está nas abas Achados, Fatos, Tráfego e Laudo.'
       :'Execute esta tarefa para acompanhar o chat aqui.'}</div></div></div>`;
     return;
   }
@@ -986,20 +1078,38 @@ function railItem(vc,id){
   return `<div class="railitem${id===vc.activeCh?' active':''}" data-ch="${id}">
     <span class="rico">${chanIcon(c)}</span><span class="rtitle">${esc(c.title)}</span>${live}${badge}</div>`;
 }
+// runBucket mapeia o status de um run para a categoria de filtro da lista de Runs.
+// partial/failed caem em 'inconclusive' (nenhum deu veredito limpo de confirma/refuta).
+function runBucket(c){
+  return c.status==='running'?'running':c.status==='done'?'confirmed':c.status==='refuted'?'refuted':'inconclusive';
+}
+const RUNFILT=[['all','Todos'],['confirmed','Confirm.'],['refuted','Refut.'],['inconclusive','Inconcl.'],['running','Rodando']];
 function paintRail(){
   const el=$('#rail'); if(!el)return;
   const vc=VC(); if(!vc)return;
   if(!el._init){
     el._init=true;
-    el.innerHTML=['geral','planner','forja','runs'].map(s=>`<div class="railsec"><div class="railhdr" data-sh="${s}"></div><div data-sl="${s}"></div></div>`).join('');
-    el.addEventListener('pointerdown',e=>{ const it=e.button===0&&e.target.closest('.railitem'); if(it)openChannel(it.dataset.ch); });
+    el.innerHTML=['geral','planner','forja','runs'].map(s=>`<div class="railsec"><div class="railhdr" data-sh="${s}"></div>${s==='runs'?'<div class="runfilt" data-rf></div>':''}<div data-sl="${s}"></div></div>`).join('');
+    el.addEventListener('pointerdown',e=>{
+      const fb=e.button===0&&e.target.closest('.runfilt button');
+      if(fb){ S.runFilter=fb.dataset.f; paintRail(); return; }
+      const it=e.button===0&&e.target.closest('.railitem'); if(it)openChannel(it.dataset.ch);
+    });
   }
-  const runs=Object.values(vc.channels).filter(c=>c.section==='runs').sort(runSort).map(c=>c.id);
-  const secs={geral:['Chat geral',['geral']],planner:['Planejamento',['planner']],forja:['Forja',['forja']],runs:['Runs',runs]};
+  const allRuns=Object.values(vc.channels).filter(c=>c.section==='runs').sort(runSort);
+  const counts={all:allRuns.length,confirmed:0,refuted:0,inconclusive:0,running:0};
+  allRuns.forEach(c=>{counts[runBucket(c)]++;});
+  const rf=S.runFilter||'all';
+  const runIds=(rf==='all'?allRuns:allRuns.filter(c=>runBucket(c)===rf)).map(c=>c.id);
+  const allRunIds=allRuns.map(c=>c.id);
+  const rfEl=el.querySelector('[data-rf]');
+  if(rfEl)setHTML(rfEl,RUNFILT.map(([k,lb])=>`<button data-f="${k}" class="${k===rf?'on':''}" title="${lb==='Todos'?'mostrar todos os runs':'mostrar só '+lb}">${lb}<span class="fc">${counts[k]}</span></button>`).join(''));
+  const secs={geral:['Chat geral',['geral'],['geral']],planner:['Planejamento',['planner'],['planner']],forja:['Forja',['forja'],['forja']],runs:['Runs',allRunIds,runIds]};
   for(const s in secs){
-    const [t,ids]=secs[s];
-    setHTML(el.querySelector(`[data-sh="${s}"]`),t+secUnread(vc,ids));
-    patchList(el.querySelector(`[data-sl="${s}"]`),ids.length?ids.map(id=>({k:id,h:railItem(vc,id)})):[{k:'_',h:'<div class="railempty">—</div>'}]);
+    const [t,unreadIds,listIds]=secs[s];
+    setHTML(el.querySelector(`[data-sh="${s}"]`),t+secUnread(vc,unreadIds));
+    const empty=(s==='runs'&&allRunIds.length&&!listIds.length)?'<div class="railempty">nenhum run neste filtro</div>':'<div class="railempty">—</div>';
+    patchList(el.querySelector(`[data-sl="${s}"]`),listIds.length?listIds.map(id=>({k:id,h:railItem(vc,id)})):[{k:'_',h:empty}]);
   }
 }
 function openChannel(id){ const vc=VC(); if(!vc||!vc.channels[id])return; const prev=vc.activeCh; vc.activeCh=id; vc.channels[id].unread=0; stickBottom=true; paintRail(); paintStreamFull(); if(prev!==id)paintComposer(); const w=$('#chatwrap'); if(w)w.classList.remove('railopen'); }
@@ -1179,130 +1289,236 @@ function renderOverview(vv){
 }
 
 const GRAPH_BOX_H=46;
-function renderGraph(vv){
-  const plan=planView();
-  vv.innerHTML=`<div class="glegend">
-    <span class="gline"><span class="gkey" style="border-color:var(--lane-planner)"></span>spawns</span>
-    <span class="gline"><span class="gkey" style="border-color:var(--intent)"></span>derived_from</span>
-    <span class="gline"><span class="gkey" style="border-color:var(--med)"></span>yields</span>
-    <span class="gline"><span class="gkey" style="border-color:var(--crit)"></span>proves</span>
-  </div><div id="graph-wrap"></div>`;
-  const goalLabel=(S.openTask&&S.openTask.goal)||S.goal||'objetivo';
-  // Grafo REAL do servidor (/api/graph): arestas vindas das origens de cada
-  // hipótese e do id de hipótese gravado em cada item. Sem proveniência
-  // (missão antiga) cai no desenho heurístico antigo, avisando que é aproximado.
-  const G=(S.graph&&Array.isArray(S.graph.nodes)&&S.graph.nodes.length)?S.graph:null;
-  const realProv=!!(G&&G.has_provenance);
-  let cols, edges=[];
-  const relColor={spawns:'var(--lane-planner)',derived_from:'var(--intent)',yields:'var(--med)',proves:'var(--crit)'};
-  if(G){
-    const byType=t=>G.nodes.filter(n=>n.type===t).map(n=>({
-      id:n.id,label:(n.type==='goal'?goalLabel:n.label),type:n.type,status:n.status||'',sev:n.sev||'',verdict:n.verdict||''}));
-    cols=[ byType('goal').length?byType('goal'):[{id:'goal',label:goalLabel,type:'goal'}],
-           byType('hypothesis'),
-           byType('fact'),
-           byType('finding').concat(byType('capability')) ];
-    const known={}; cols.flat().forEach(n=>known[n.id]=true);
-    (G.edges||[]).forEach(e=>{ if(known[e.from]&&known[e.to]) edges.push([e.from,e.to,relColor[e.rel]||'var(--muted-fg)']); });
-  } else {
-    cols=[ [{id:'goal',label:goalLabel,type:'goal'}],
-           plan.map((s,i)=>({id:'h'+i,label:s.text,type:'intent',status:s.status})),
-           S.facts.map((f,i)=>({id:'f'+i,label:f.summary||f.detail||('fato #'+(f.id||i)),type:'fact'})),
-           S.findings.map((f,i)=>({id:'v'+i,label:(f.title||'achado'),type:'finding',sev:(f.severity||'info')})) ];
+// ====================================================================
+// Cadeia — canvas estilo React Flow (auto-layout em camadas tipo dagre,
+// pan/zoom, arestas bézier, minimapa e controles) em JS/SVG puro.
+// Recria o MODO da lib @xyflow/react + dagre (rankdir=LR), sem dependência.
+// ====================================================================
+const RF_NW=214, RF_NH=78, RF_RANKSEP=96, RF_NODESEP=20;
+const RF_ICON={goal:'◎',hypothesis:'?',fact:'A',finding:'!',capability:'⚡'};
+const RF_TYLABEL={goal:'objetivo',hypothesis:'hipótese',fact:'fato',finding:'achado',capability:'capacidade'};
+const RF_RELCOLOR={spawns:'var(--ok)',derived_from:'var(--intent)',yields:'var(--med)',proves:'var(--crit)'};
+const RF_RELLABEL={spawns:'spawns',derived_from:'cadeia (derived_from)',yields:'yields',proves:'proves'};
+const RF_TYPERANK={goal:0,hypothesis:1,fact:2,finding:3,capability:3};
+
+// Ranking à prova de ciclos: quebra back-edges por DFS e faz caminho-mais-longo
+// em ordem topológica (semeado por tipo). Devolve {id:rank}.
+function rfRank(nodes,edges){
+  const byId={}; nodes.forEach(n=>byId[n.id]=n);
+  const es=edges.filter(e=>byId[e.from]&&byId[e.to]&&e.from!==e.to);
+  const adj={}; nodes.forEach(n=>adj[n.id]=[]); es.forEach(e=>adj[e.from].push(e.to));
+  const state={}, back=new Set(), stack=[];
+  const dfs=root=>{ stack.push([root,0]); state[root]=1;
+    while(stack.length){ const top=stack[stack.length-1], u=top[0];
+      if(top[1]<adj[u].length){ const v=adj[u][top[1]++];
+        if(state[v]===1) back.add(u+'\u0001'+v); else if(!state[v]){state[v]=1;stack.push([v,0]);} }
+      else { state[u]=2; stack.pop(); } } };
+  nodes.forEach(n=>{ if(!state[n.id]) dfs(n.id); });
+  const fes=es.filter(e=>!back.has(e.from+'\u0001'+e.to));
+  const fadj={}, indeg={}; nodes.forEach(n=>{fadj[n.id]=[];indeg[n.id]=0;});
+  fes.forEach(e=>{fadj[e.from].push(e.to);indeg[e.to]++;});
+  const rank={}; nodes.forEach(n=>rank[n.id]=RF_TYPERANK[n.type]??1);
+  const q=nodes.filter(n=>indeg[n.id]===0).map(n=>n.id);
+  while(q.length){ const u=q.shift();
+    for(const v of fadj[u]){ if(rank[u]+1>rank[v])rank[v]=rank[u]+1; if(--indeg[v]===0)q.push(v); } }
+  return rank;
+}
+// dagre-like: ranking (acima) + ordenação por baricentro p/ reduzir cruzamentos;
+// coords LR (rank→x, ordem→y) centradas verticalmente por coluna.
+function rfLayout(nodes,edges){
+  const byId={}; nodes.forEach(n=>byId[n.id]=n);
+  const es=edges.filter(e=>byId[e.from]&&byId[e.to]&&e.from!==e.to);
+  const radj={}; nodes.forEach(n=>radj[n.id]=[]);
+  es.forEach(e=>radj[e.to].push(e.from));
+  const rank=rfRank(nodes,edges);
+  const ranks={}; nodes.forEach(n=>{(ranks[rank[n.id]]=ranks[rank[n.id]]||[]).push(n);});
+  const rkeys=Object.keys(ranks).map(Number).sort((a,b)=>a-b);
+  const order={}; rkeys.forEach(rk=>ranks[rk].forEach((n,i)=>order[n.id]=i));
+  const bary=id=>{const ps=radj[id]; if(!ps.length)return order[id]; let s=0;ps.forEach(p=>s+=order[p]);return s/ps.length;};
+  for(let pass=0;pass<6;pass++){
+    rkeys.forEach(rk=>{ ranks[rk].sort((a,b)=>{const d=bary(a.id)-bary(b.id);return d!==0?d:order[a.id]-order[b.id];});
+      ranks[rk].forEach((n,i)=>order[n.id]=i); });
   }
-  const wrap=$('#graph-wrap');
-  const availW=Math.max(960,((wrap&&wrap.clientWidth)||1100)-24);
-  const ncol=cols.length, pad=16, gap=14, boxH=58;
-  const colW=Math.max(240,Math.floor((availW-pad*2)/ncol));
-  const boxW=colW-30;
-  const colX=i=>pad+i*colW;
-  const W=Math.max(availW,pad*2+colW*ncol);
-  const H=Math.max(...cols.map(c=>c.length),1)*(boxH+gap)+60;
-  const wrap2=(label,maxChars)=>{ const s=String(label||'').replace(/\s+/g,' ').trim();
-    if(s.length<=maxChars)return [s];
-    let cut=s.lastIndexOf(' ',maxChars); if(cut<maxChars*0.55)cut=maxChars;
-    let l2=s.slice(cut).trim(); if(l2.length>maxChars)l2=l2.slice(0,maxChars-1)+'…';
-    return [s.slice(0,cut).trim(),l2]; };
+  const pos={};
+  const maxRows=Math.max(1,...rkeys.map(rk=>ranks[rk].length));
+  const fullH=maxRows*(RF_NH+RF_NODESEP)-RF_NODESEP;
+  rkeys.forEach(rk=>{ const col=ranks[rk]; const colH=col.length*(RF_NH+RF_NODESEP)-RF_NODESEP;
+    const off=(fullH-colH)/2;
+    col.forEach((n,i)=>pos[n.id]={x:rk*(RF_NW+RF_RANKSEP),y:off+i*(RF_NH+RF_NODESEP),w:RF_NW,h:RF_NH});
+  });
+  return pos;
+}
+// bézier LR: saída na direita do nó-origem, entrada na esquerda do nó-destino
+function rfEdgePath(s,t){
+  const x1=s.x+s.w,y1=s.y+s.h/2,x2=t.x,y2=t.y+t.h/2;
+  const dx=Math.max(36,Math.abs(x2-x1)*0.5);
+  return `M${x1},${y1} C${x1+dx},${y1} ${x2-dx},${y2} ${x2},${y2}`;
+}
+
+function renderGraph(vv){
+  vv.style.position='relative'; vv.style.padding='0'; vv.style.overflow='hidden';
+  const goalLabel=(S.openTask&&S.openTask.goal)||S.goal||'objetivo';
+  const G=(S.graph&&Array.isArray(S.graph.nodes)&&S.graph.nodes.length)?S.graph:null;
+  let nodes=[], edges=[];
+  if(G){
+    nodes=G.nodes.map(n=>({id:n.id,type:n.type,label:(n.type==='goal'?goalLabel:n.label),
+      status:n.status||'',sev:n.sev||'',verdict:n.verdict||''}));
+    const known={}; nodes.forEach(n=>known[n.id]=true);
+    edges=(G.edges||[]).filter(e=>known[e.from]&&known[e.to]).map(e=>({from:e.from,to:e.to,rel:e.rel}));
+  }else{
+    // fallback (missão sem proveniência): monta a partir de plano/fatos/achados
+    const plan=(typeof planView==='function')?planView():[];
+    nodes.push({id:'goal',type:'goal',label:goalLabel});
+    plan.forEach((s,i)=>{nodes.push({id:'h'+i,type:'hypothesis',label:s.text,status:s.status});edges.push({from:'goal',to:'h'+i,rel:'spawns'});});
+    const doneH=plan.map((s,i)=>({s,i})).filter(o=>o.s.status==='done');
+    (S.facts||[]).forEach((f,i)=>{const id='f'+i;nodes.push({id,type:'fact',label:f.summary||f.detail||('fato #'+(f.id||i))});
+      const h=doneH[i%Math.max(1,doneH.length)];if(h)edges.push({from:'h'+h.i,to:id,rel:'yields'});});
+    (S.findings||[]).forEach((f,i)=>{const id='v'+i;nodes.push({id,type:'finding',label:f.title||'achado',sev:f.severity||'info'});
+      const h=doneH[i%Math.max(1,doneH.length)];if(h)edges.push({from:'h'+h.i,to:id,rel:'proves'});});
+  }
+  const realProv=!!(G&&G.has_provenance);
+
+  if(!nodes.length||(nodes.length===1&&nodes[0].type==='goal'&&!edges.length)){
+    vv.innerHTML=`<div id="graph-wrap"><div class="empty"><div class="big">⬡</div>
+      <div><b>A cadeia aparece durante a missão.</b><br>objetivo → hipóteses → fatos → achados.</div></div></div>`;
+    return;
+  }
+
+  // posições: layout automático, respeitando cards já arrastados (S.graphPos)
+  const auto=rfLayout(nodes,edges);
   S.graphPos=S.graphPos||{};
   const pos={};
-  cols.forEach((c,ci)=>c.forEach((n,ni)=>{
-    const def={x:colX(ci),y:40+ni*(boxH+gap),w:boxW};
-    const saved=S.graphPos[n.id];
-    pos[n.id]=saved?{...def,x:saved.x,y:saved.y}:def;
-  }));
-  if(!G){
-    cols[1].forEach((h)=>edges.push(['goal',h.id,'var(--lane-planner)']));
-    const doneH=cols[1].filter(h=>h.status==='done');
-    cols[2].forEach((f,i)=>{const h=doneH[i%Math.max(1,doneH.length)]||cols[1][0];if(h)edges.push([h.id,f.id,'var(--med)']);});
-    cols[3].forEach((v,i)=>{const h=doneH[i%Math.max(1,doneH.length)]||cols[1][0];if(h)edges.push([h.id,v.id,'var(--crit)']);
-      const f=cols[2][i%Math.max(1,cols[2].length)];if(f)edges.push([f.id,v.id,'var(--intent)']);});
-  }
-  const nodeCol=t=>t==='goal'?'var(--primary)':(t==='intent'||t==='hypothesis')?'var(--intent)':t==='fact'?'var(--info)':t==='capability'?'var(--med)':'var(--crit)';
-  const tyLabel=t=>({goal:'objetivo',hypothesis:'hipótese',intent:'hipótese',fact:'fato',finding:'achado',capability:'capacidade'}[t]||t);
-  const node=n=>{const p=pos[n.id];const col=nodeCol(n.type);
-    const full=String(n.label||'').replace(/\s+/g,' ').trim();
-    const maxChars=Math.max(16,Math.floor((p.w-24)/6.1));
-    const lines=wrap2(full,maxChars);
-    const txtSvg=lines.map((ln,li)=>`<text x="12" y="${34+li*15}" fill="var(--fg)" font-size="11">${esc(ln)}</text>`).join('');
-    const cid='gclip-'+n.id;
-    return `<g class="gnode" data-id="${esc(n.id)}" transform="translate(${p.x},${p.y})">
-      <title>${esc(full)}</title>
-      <clipPath id="${cid}"><rect x="0" y="0" width="${p.w}" height="${boxH}" rx="9"/></clipPath>
-      <rect class="gbox" width="${p.w}" height="${boxH}" rx="9" fill="var(--card)" stroke="${col}" stroke-width="1.5"/>
-      <rect width="4" height="${boxH}" rx="2" fill="${col}"/>
-      <g clip-path="url(#${cid})">
-        <text x="12" y="18" fill="var(--muted-fg)" font-size="9" font-family="var(--mono)">${esc(tyLabel(n.type))}${n.status?' · '+esc(n.status):''}${n.verdict?' · '+esc(n.verdict):''}${n.sev?' · '+esc(n.sev):''}</text>
-        ${txtSvg}
-      </g></g>`;};
-  const edge=([a,b,c],i)=>`<path id="gedge-${i}" data-a="${esc(a)}" data-b="${esc(b)}" d="${graphEdgeD(pos,a,b,boxH)}" fill="none" stroke="${c}" stroke-width="1.5" opacity=".7"/>`;
-  const heads=['objetivo','hipóteses','fatos','achados/capac.'];
-  const headsSvg=heads.map((h,i)=>`<text x="${colX(i)}" y="24" fill="var(--muted-fg)" font-size="11" font-weight="600">${h.toUpperCase()}</text>`).join('');
-  const vazio=cols.slice(1).every(c=>!c.length);
-  if(vazio){ $('#graph-wrap').innerHTML='<div class="empty"><div class="big">⬡</div><div><b>A cadeia aparece durante a missão.</b><br>objetivo → hipóteses → fatos → achados.</div></div>'; return; }
-  const rodape=realProv
-    ? 'Cadeia REAL de proveniência: cada aresta vem da origem declarada da hipótese (<span class="mono">derived_from</span>) e do id de hipótese gravado em cada fato/achado (<span class="mono">yields</span>/<span class="mono">proves</span>). Arraste os cards para ver melhor uma conexão.'
-    : 'Missão <b>sem rastro de proveniência</b> (anterior ao <span class="mono">/api/graph</span>): as arestas abaixo são uma <b>aproximação</b> por ordem de rodada, não o vínculo real origem→hipótese→achado.';
-  $('#graph-wrap').innerHTML=`<svg id="graph-svg" width="${W}" height="${H}" style="min-width:${W}px">${headsSvg}${edges.map(edge).join('')}${cols.flat().map(node).join('')}</svg>
-    <div class="note" style="margin:10px">${rodape}</div>`;
-  initGraphDrag(pos,boxH);
+  nodes.forEach(n=>{ const sv=S.graphPos[n.id]; pos[n.id]=sv?{...auto[n.id],x:sv.x,y:sv.y}:auto[n.id]; });
+
+  const legend=`<div class="rf-legend">
+    <div class="rf-lg-row">${['goal','hypothesis','fact','finding','capability'].map(t=>
+      `<span class="rf-lg-i"><span class="rf-lg-sq" style="--c:${rfNodeColor(t)}">${RF_ICON[t]}</span>${RF_TYLABEL[t]}</span>`).join('')}</div>
+    <div class="rf-lg-sep"></div>
+    <div class="rf-lg-row">${['spawns','derived_from','yields','proves'].map(r=>
+      `<span class="rf-lg-i"><span class="rf-lg-ln" style="--c:${RF_RELCOLOR[r]}"></span>${RF_RELLABEL[r]}</span>`).join('')}</div>
+  </div>`;
+
+  vv.innerHTML=`<div id="graph-wrap">
+    ${legend}
+    <div class="rf-pane" id="rf-pane">
+      <div class="rf-viewport" id="rf-vp">
+        <svg class="rf-edges" id="rf-edges"><defs>
+          ${['spawns','derived_from','yields','proves'].map(r=>`<marker id="rf-arw-${r}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${RF_RELCOLOR[r]}"/></marker>`).join('')}
+        </defs>${edges.map((e,i)=>`<path class="rf-edge" id="rf-e${i}" data-a="${esc(e.from)}" data-b="${esc(e.to)}" data-rel="${e.rel}" stroke="${RF_RELCOLOR[e.rel]||'var(--muted-fg)'}" marker-end="url(#rf-arw-${e.rel})"/>`).join('')}</svg>
+        ${nodes.map(n=>rfNodeHTML(n,pos[n.id])).join('')}
+      </div>
+    </div>
+    <div class="rf-controls">
+      <button id="rf-zin" title="aproximar">+</button>
+      <button id="rf-zout" title="afastar">−</button>
+      <button id="rf-fit" title="ajustar à tela">⤢</button>
+    </div>
+    <svg class="rf-minimap" id="rf-minimap"></svg>
+    <div class="note" style="position:absolute;left:12px;bottom:56px;right:224px;z-index:6;font-size:11px;color:var(--muted-fg);pointer-events:none">
+      ${realProv?'Cadeia REAL de proveniência (origem→hipótese→fato/achado). Arraste os cards; role p/ zoom; arraste o fundo p/ mover.':'Missão <b>sem rastro de proveniência</b>: arestas aproximadas por ordem de rodada.'}
+    </div>
+  </div>`;
+
+  rfWire(nodes,edges,pos);
 }
 
-function graphEdgeD(pos,a,b,boxH){
-  const pa=pos[a],pb=pos[b]; if(!pa||!pb)return'';
-  const x1=pa.x+pa.w,y1=pa.y+boxH/2,x2=pb.x,y2=pb.y+boxH/2,mx=(x1+x2)/2;
-  return `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
+function rfNodeColor(t){return getComputedStyle(document.documentElement).getPropertyValue(
+  t==='goal'?'--ok':t==='hypothesis'?'--intent':t==='fact'?'--med':t==='finding'?'--crit':'--info').trim()||'#888';}
+
+function rfNodeHTML(n,p){
+  const badge=n.verdict?`<span class="rf-badge">${esc(n.verdict)}</span>`
+    :n.sev?`<span class="rf-badge">${esc(n.sev)}</span>`
+    :n.status?`<span class="rf-badge">${esc(n.status)}</span>`:'';
+  return `<div class="rf-node" data-id="${esc(n.id)}" data-type="${esc(n.type)}" title="${esc(n.label)}"
+    style="transform:translate(${p.x}px,${p.y}px);width:${p.w}px;height:${p.h}px">
+    <div class="rf-head"><span class="rf-ic">${RF_ICON[n.type]||'•'}</span>
+      <span class="rf-ty">${RF_TYLABEL[n.type]||esc(n.type)}</span>${badge}</div>
+    <div class="rf-title">${esc(n.label)}</div>
+  </div>`;
 }
 
-function initGraphDrag(pos,boxH){
-  const svg=$('#graph-svg'); if(!svg)return;
-  let dragId=null, offX=0, offY=0;
-  const toSvg=e=>{const r=svg.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};};
-  const redrawEdges=id=>{ svg.querySelectorAll(`path[data-a="${id}"],path[data-b="${id}"]`).forEach(p=>{
-    p.setAttribute('d',graphEdgeD(pos,p.dataset.a,p.dataset.b,boxH)); }); };
-  $$('.gnode',svg).forEach(g=>{
-    const id=g.dataset.id;
-    g.addEventListener('pointerdown',e=>{
-      const p=pos[id]; if(!p)return;
-      dragId=id; g.classList.add('dragging');
-      try{g.setPointerCapture(e.pointerId);}catch(err){}
-      const pt=toSvg(e); offX=pt.x-p.x; offY=pt.y-p.y;
-      e.preventDefault();
-    });
-    g.addEventListener('pointermove',e=>{
-      if(dragId!==id)return;
-      const p=pos[id]; const pt=toSvg(e);
-      p.x=pt.x-offX; p.y=pt.y-offY;
-      g.setAttribute('transform',`translate(${p.x},${p.y})`);
-      redrawEdges(id);
-    });
-    const endDrag=e=>{
-      if(dragId!==id)return;
-      g.classList.remove('dragging'); dragId=null;
-      S.graphPos[id]={x:pos[id].x,y:pos[id].y};
-    };
-    g.addEventListener('pointerup',endDrag);
-    g.addEventListener('pointercancel',endDrag);
+function rfWire(nodes,edges,pos){
+  const pane=$('#rf-pane'), vp=$('#rf-vp'), mm=$('#rf-minimap');
+  if(!pane||!vp)return;
+  const view=S.rfView||{x:0,y:0,k:1};
+  const apply=()=>{ vp.style.transform=`translate(${view.x}px,${view.y}px) scale(${view.k})`; S.rfView=view; drawMinimapVp(); };
+  const edgeEl={}; edges.forEach((e,i)=>edgeEl[i]=$('#rf-e'+i));
+  const redrawEdge=i=>{const e=edges[i],el=edgeEl[i];if(el&&pos[e.from]&&pos[e.to])el.setAttribute('d',rfEdgePath(pos[e.from],pos[e.to]));};
+  edges.forEach((e,i)=>redrawEdge(i));
+
+  // ---- fit view (bbox dos nós) ----
+  function bbox(){ let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
+    nodes.forEach(n=>{const p=pos[n.id];x0=Math.min(x0,p.x);y0=Math.min(y0,p.y);x1=Math.max(x1,p.x+p.w);y1=Math.max(y1,p.y+p.h);});
+    if(x0>x1)return{x0:0,y0:0,x1:1,y1:1};return{x0,y0,x1,y1}; }
+  function fit(){ const b=bbox(),pad=46; const w=pane.clientWidth,h=pane.clientHeight;
+    const bw=b.x1-b.x0,bh=b.y1-b.y0;
+    const k=Math.max(.15,Math.min(1.4,Math.min((w-2*pad)/bw,(h-2*pad)/bh)));
+    view.k=k; view.x=(w-bw*k)/2-b.x0*k; view.y=(h-bh*k)/2-b.y0*k; apply(); }
+
+  // ---- minimap ----
+  function drawMinimap(){ if(!mm)return; const b=bbox(),pad=6;
+    const mw=mm.clientWidth||200, mh=mm.clientHeight||132;
+    const bw=(b.x1-b.x0)||1, bh=(b.y1-b.y0)||1;
+    const s=Math.min((mw-2*pad)/bw,(mh-2*pad)/bh);
+    const ox=(mw-bw*s)/2-b.x0*s, oy=(mh-bh*s)/2-b.y0*s;
+    mm._s=s;mm._ox=ox;mm._oy=oy;
+    mm.setAttribute('viewBox',`0 0 ${mw} ${mh}`);
+    mm.innerHTML=nodes.map(n=>{const p=pos[n.id];
+      return `<rect x="${(p.x*s+ox).toFixed(1)}" y="${(p.y*s+oy).toFixed(1)}" width="${Math.max(2,p.w*s).toFixed(1)}" height="${Math.max(2,p.h*s).toFixed(1)}" rx="1.5" fill="${rfNodeColor(n.type)}" opacity=".85"/>`;}).join('')
+      +`<rect class="rf-mm-vp" id="rf-mm-vp"/>`; }
+  function drawMinimapVp(){ if(!mm||mm._s==null)return; const vpr=$('#rf-mm-vp'); if(!vpr)return;
+    const w=pane.clientWidth,h=pane.clientHeight,s=mm._s;
+    const gx=(-view.x)/view.k, gy=(-view.y)/view.k, gw=w/view.k, gh=h/view.k;
+    vpr.setAttribute('x',(gx*s+mm._ox).toFixed(1)); vpr.setAttribute('y',(gy*s+mm._oy).toFixed(1));
+    vpr.setAttribute('width',Math.max(4,gw*s).toFixed(1)); vpr.setAttribute('height',Math.max(4,gh*s).toFixed(1)); }
+
+  // ---- zoom (roda, p/ o cursor) ----
+  pane.addEventListener('wheel',e=>{ e.preventDefault();
+    const r=pane.getBoundingClientRect(), cx=e.clientX-r.left, cy=e.clientY-r.top;
+    const gx=(cx-view.x)/view.k, gy=(cy-view.y)/view.k;
+    const f=e.deltaY<0?1.12:1/1.12; const k2=Math.max(.15,Math.min(2.5,view.k*f));
+    view.k=k2; view.x=cx-gx*k2; view.y=cy-gy*k2; apply();
+  },{passive:false});
+  $('#rf-zin').onclick=()=>zoomBy(1.2); $('#rf-zout').onclick=()=>zoomBy(1/1.2); $('#rf-fit').onclick=fit;
+  function zoomBy(f){ const w=pane.clientWidth/2,h=pane.clientHeight/2; const gx=(w-view.x)/view.k,gy=(h-view.y)/view.k;
+    const k2=Math.max(.15,Math.min(2.5,view.k*f)); view.k=k2; view.x=w-gx*k2; view.y=h-gy*k2; apply(); }
+
+  // ---- pan (fundo) + drag de nó ----
+  let mode=null, sx=0, sy=0, dragId=null, start=null;
+  pane.addEventListener('pointerdown',e=>{
+    const nd=e.target.closest('.rf-node');
+    if(nd){ dragId=nd.dataset.id; mode='node'; nd.classList.add('dragging');
+      start={x:pos[dragId].x,y:pos[dragId].y}; }
+    else { mode='pan'; pane.classList.add('panning'); }
+    sx=e.clientX; sy=e.clientY; try{pane.setPointerCapture(e.pointerId);}catch(_){ }
   });
+  pane.addEventListener('pointermove',e=>{
+    if(!mode)return;
+    if(mode==='pan'){ view.x+=e.clientX-sx; view.y+=e.clientY-sy; sx=e.clientX; sy=e.clientY; apply(); return; }
+    // node
+    const p=pos[dragId]; p.x=start.x+(e.clientX-sx)/view.k; p.y=start.y+(e.clientY-sy)/view.k;
+    const el=vp.querySelector(`.rf-node[data-id="${CSS.escape(dragId)}"]`);
+    if(el)el.style.transform=`translate(${p.x}px,${p.y}px)`;
+    edges.forEach((ed,i)=>{ if(ed.from===dragId||ed.to===dragId)redrawEdge(i); });
+    drawMinimap(); drawMinimapVp();
+  });
+  const end=e=>{ if(mode==='node'&&dragId){ S.graphPos[dragId]={x:pos[dragId].x,y:pos[dragId].y};
+      const el=vp.querySelector(`.rf-node[data-id="${CSS.escape(dragId)}"]`); if(el)el.classList.remove('dragging'); }
+    pane.classList.remove('panning'); mode=null; dragId=null; };
+  pane.addEventListener('pointerup',end); pane.addEventListener('pointercancel',end);
+
+  // ---- realce da vizinhança ao passar o mouse ----
+  vp.addEventListener('mouseover',e=>{const nd=e.target.closest('.rf-node');if(nd)rfHighlight(nd.dataset.id,nodes,edges,vp);});
+  vp.addEventListener('mouseout',e=>{if(e.target.closest('.rf-node'))rfHighlight(null,nodes,edges,vp);});
+
+  drawMinimap();
+  if(!S.rfView){ requestAnimationFrame(fit); } else { apply(); }
+}
+
+function rfHighlight(id,nodes,edges,vp){
+  const near=new Set(); if(id){near.add(id);edges.forEach(e=>{if(e.from===id)near.add(e.to);if(e.to===id)near.add(e.from);});}
+  vp.querySelectorAll('.rf-node').forEach(el=>el.classList.toggle('dim',!!id&&!near.has(el.dataset.id)));
+  edges.forEach((e,i)=>{const el=$('#rf-e'+i);if(el)el.classList.toggle('dim',!!id&&!(e.from===id||e.to===id));});
 }
 
 function renderActivity(vv){
@@ -1879,10 +2095,11 @@ function openProfileForm(p){
         <option value="low"${e.effort==='low'?' selected':''}>low</option>
         <option value="medium"${e.effort==='medium'?' selected':''}>medium</option>
         <option value="high"${e.effort==='high'?' selected':''}>high</option></select></label>
-      <label>Papel no roteador <span class="muted">(planner=forte · worker=barato · both=os dois)</span><select id="pf-role" class="inp">
+      <label>Papel no roteador <span class="muted">(planner=forte · worker=barato · both=os dois · forja=gerador de ferramentas)</span><select id="pf-role" class="inp">
         <option value="both"${(!e.role||e.role==='both')?' selected':''}>both — planejador + workers</option>
         <option value="planner"${e.role==='planner'?' selected':''}>planner — só planejamento (modelo forte)</option>
-        <option value="worker"${e.role==='worker'?' selected':''}>worker — só execução (modelo barato)</option></select></label>
+        <option value="worker"${e.role==='worker'?' selected':''}>worker — só execução (modelo barato)</option>
+        <option value="forja"${e.role==='forja'?' selected':''}>forja — só a forja (gerador de programas)</option></select></label>
       <label>Base URL *<input id="pf-url" class="inp mono" value="${esc(e.base_url||'')}" placeholder="http://127.0.0.1:8765/v1"></label>
       <label>API Key ${isEdit?'<span class="muted">(em branco = manter a atual)</span>':''}<input id="pf-key" class="inp mono" type="password" placeholder="${isEdit&&e.has_key?('atual: '+esc(e.key_hint||'•••')):'Bearer token (opcional em lab local)'}"></label>
       <label>Corretor de chamadas <span class="muted">(LLM forte NA FRENTE de um modelo local fraco — ex.: 7B — que só conserta a chamada de função; vazio = desligado)</span>
@@ -2040,120 +2257,6 @@ async function saveSkill(id){
   }catch(e){msg.textContent='erro: '+e.message;}
 }
 
-// ===== Plugins (arsenal externo: ferramentas de terceiros + fontes) =====
-const PLUGIN_CATS={recon:'Recon / superfície',ad:'Active Directory',secrets:'Segredos',cloud:'Nuvem',sca:'SCA / dependências / containers',deserial:'Desserialização',api:'API / parâmetros',pivot:'Pivot / túnel',c2:'C2 / pós-exploração',crack:'Quebra de senha',exploit:'Exploração',knowledge:'Conhecimento (ingestão)',intel:'Inteligência (fontes)',mobile:'Mobile',outros:'Outros'};
-const PLUGIN_CAT_ORDER=['recon','ad','secrets','cloud','sca','deserial','api','pivot','c2','crack','exploit','knowledge','intel','mobile','outros'];
-const PLUGIN_SCOPES={worker:'worker (executa)',planner:'planejador',both:'ambos'};
-function plSafetyBadge(s){const m={recon:['#22c55e','recon'],'ativo':['#eab308','ativo'],'ofensivo-lab':['#ef4444','ofensivo · lab']}[s||''];if(!m)return '';return `<span class="badge" style="background:${m[0]}22;color:${m[0]};border-color:${m[0]}55">${m[1]}</span>`;}
-async function renderPlugins(vv){
-  vv.innerHTML=`<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap">
-      <h3 style="margin:0;font-size:15px">Plugins</h3>
-      <span class="muted" id="pl-sub"></span><span style="flex:1"></span>
-      <input class="inp" id="pl-q" placeholder="filtrar…" style="max-width:200px">
-      <label class="muted" style="font-size:12px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="pl-onlyon"> só habilitados</label>
-      <button class="ibtn" id="pl-new">+ Acoplar ferramenta</button></div>
-    <div id="pl-list"><div class="muted">carregando…</div></div>
-    <div class="note" style="margin-top:12px">Plugins são ferramentas <b>externas</b> (projetos de terceiros que o agente roda no host via <span class="mono">bash</span>, sempre dentro do <b>escopo</b> e pelo proxy) ou <b>fontes</b> de conhecimento/inteligência. Quando <b>habilitado</b>, o plugin entra na seção “ARSENAL EXTERNO” do prompt da tarefa, no <b>escopo</b> escolhido. Cada card traz o link do <b>GitHub</b> para acompanhar o projeto. O que é ofensivo/pós-exploração vem <b>desligado</b> por padrão — ligue só em laboratório selado ou com autorização explícita.</div>`;
-  $('#pl-new').onclick=()=>openPluginForm(null);
-  $('#pl-q').oninput=renderPluginsList;
-  $('#pl-onlyon').onchange=renderPluginsList;
-  await loadPlugins();
-}
-async function loadPlugins(){
-  try{ const d=await api('/api/plugins'); S.plugins=d.plugins||[];
-    const sub=$('#pl-sub'); if(sub)sub.textContent=`${S.plugins.length} ferramenta(s) · ${S.plugins.filter(p=>p.enabled).length} habilitada(s)`;
-    renderPluginsList();
-  }catch(e){ const l=$('#pl-list'); if(l)l.innerHTML='<div class="muted">erro ao carregar plugins</div>'; }
-}
-function renderPluginsList(){
-  const el=$('#pl-list'); if(!el)return;
-  const q=(($('#pl-q')||{}).value||'').trim().toLowerCase();
-  const onlyOn=(($('#pl-onlyon')||{}).checked)||false;
-  let items=S.plugins.slice();
-  if(onlyOn)items=items.filter(p=>p.enabled);
-  if(q)items=items.filter(p=>((p.name||'')+' '+(p.description||'')+' '+(p.category||'')+' '+((p.tags||[]).join(' '))+' '+(p.language||'')).toLowerCase().includes(q));
-  if(!items.length){ el.innerHTML=emptyHtml('🪛',(q||onlyOn)?'Nenhuma ferramenta com esse filtro.':'Nenhum plugin. Acople um em “+ Acoplar ferramenta”.'); return; }
-  const by={}; items.forEach(p=>{const c=p.category||'outros';(by[c]=by[c]||[]).push(p);});
-  const cats=Object.keys(by).sort((a,b)=>{const ia=PLUGIN_CAT_ORDER.indexOf(a),ib=PLUGIN_CAT_ORDER.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib);});
-  el.innerHTML=cats.map(c=>`<div style="margin-bottom:14px"><div style="display:flex;align-items:center;gap:8px;margin:2px 0 8px"><span style="font-weight:600;font-size:12px">${esc(PLUGIN_CATS[c]||c)}</span><span class="muted" style="font-size:11px">${by[c].length}</span><span style="flex:1;height:1px;background:var(--border,#1e293b)"></span></div><div class="grid cards">${by[c].map(pluginCard).join('')}</div></div>`).join('');
-  $$('[data-ptog]',el).forEach(b=>b.onclick=()=>{const p=S.plugins.find(x=>x.id===b.dataset.ptog);pluginToggle(b.dataset.ptog,!(p&&p.enabled));});
-  $$('[data-pedit]',el).forEach(b=>b.onclick=()=>openPluginForm(S.plugins.find(x=>x.id===b.dataset.pedit)));
-  $$('[data-pdel]',el).forEach(b=>b.onclick=()=>{const p=S.plugins.find(x=>x.id===b.dataset.pdel);showConfirm('Excluir a ferramenta “'+esc(p?p.name:'')+'”?',()=>pluginDelete(b.dataset.pdel),{danger:true,yesLabel:'Excluir'});});
-}
-function pluginCard(p){
-  const langLic=[p.language,p.license].filter(Boolean).map(esc).join(' · ');
-  const okRepo=/^https?:\/\//i.test(p.repo||'');
-  return `<div class="card">
-    <div style="display:flex;align-items:center;gap:8px"><h3 style="margin:0;flex:1" class="mono">${esc(p.name)}</h3>${p.enabled?'<span class="badge sev-info">habilitado</span>':'<span class="badge">inativo</span>'}</div>
-    <div class="muted" style="font-size:12px;margin:4px 0">${esc(p.description||'')}</div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${langLic?`<span class="badge">${langLic}</span>`:''}${plSafetyBadge(p.safety)}${p.builtin?'':'<span class="badge" style="background:#8b5cf622;color:#a78bfa;border-color:#8b5cf655">acoplado</span>'}</div>
-    ${p.repo?`<div class="kv"><span class="k">github</span>${okRepo?`<a href="${esc(p.repo)}" target="_blank" rel="noopener noreferrer" class="mono" style="font-size:12px;word-break:break-all">${esc(p.repo.replace(/^https?:\/\//,''))}</a>`:`<span class="mono" style="font-size:12px;word-break:break-all">${esc(p.repo)}</span>`}</div>`:''}
-    ${p.install?`<div class="kv" style="margin-top:6px"><span class="k">instalar</span></div><pre class="mono" style="white-space:pre-wrap;font-size:11px;background:var(--panel2,#0e1526);padding:6px 8px;border-radius:8px;margin:4px 0">${esc(p.install)}</pre>`:''}
-    ${p.invoke?`<div class="kv"><span class="k">uso</span></div><pre class="mono" style="white-space:pre-wrap;font-size:11px;background:var(--panel2,#0e1526);padding:6px 8px;border-radius:8px;margin:4px 0">${esc(p.invoke)}</pre>`:''}
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
-      <button class="pill btn${p.enabled?'':' primary'}" data-ptog="${esc(p.id)}">${p.enabled?'desabilitar':'habilitar'}</button>
-      <button class="pill btn" data-pedit="${esc(p.id)}">editar</button>
-      ${p.builtin?'':`<button class="pill btn" data-pdel="${esc(p.id)}">excluir</button>`}
-    </div></div>`;
-}
-async function pluginToggle(id,enabled){
-  try{ const r=await fetch('/api/plugins/toggle',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,enabled})});
-    if(!r.ok){const j=await r.json().catch(()=>({}));showAlert('erro: '+(j.error||r.status));}
-  }catch(e){showAlert('erro: '+e.message);}
-  loadPlugins();
-}
-async function pluginDelete(id){
-  try{ const r=await fetch('/api/plugins/delete',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
-    if(!r.ok){const j=await r.json().catch(()=>({}));showAlert('erro: '+(j.error||r.status));}
-  }catch(e){showAlert('erro: '+e.message);}
-  loadPlugins();
-}
-function openPluginForm(p){
-  const e=p||{scope:'worker',category:'recon',safety:'ativo'}, isEdit=!!p;
-  const catOpt=PLUGIN_CAT_ORDER.map(k=>`<option value="${k}"${(e.category||'recon')===k?' selected':''}>${esc(PLUGIN_CATS[k])}</option>`).join('');
-  const scOpt=(v)=>`<option value="${v}"${(e.scope||'worker')===v?' selected':''}>${esc(PLUGIN_SCOPES[v])}</option>`;
-  const safOpt=(v,l)=>`<option value="${v}"${(e.safety||'')===v?' selected':''}>${l}</option>`;
-  $('#drawer-body').innerHTML=`<h2>${isEdit?'Editar ferramenta':'Acoplar ferramenta'}</h2>
-    <div class="formgrid" style="margin-top:12px">
-      <label>Nome<input id="pl-name" class="inp mono" value="${esc(e.name||'')}" placeholder="ex.: subfinder"></label>
-      <label>Descrição <span class="muted">(o que faz, 1 frase)</span><input id="pl-desc" class="inp" value="${esc(e.description||'')}" placeholder="ex.: enumeração passiva de subdomínios"></label>
-      <label>Repositório (GitHub)<input id="pl-repo" class="inp mono" value="${esc(e.repo||'')}" placeholder="https://github.com/org/projeto"></label>
-      <div class="formrow">
-        <label>Categoria<select id="pl-cat" class="inp">${catOpt}</select></label>
-        <label>Escopo (em qual agente injeta)<select id="pl-scope" class="inp">${scOpt('worker')}${scOpt('planner')}${scOpt('both')}</select></label>
-      </div>
-      <div class="formrow">
-        <label>Linguagem<input id="pl-lang" class="inp" value="${esc(e.language||'')}" placeholder="Go, Python, …"></label>
-        <label>Licença<input id="pl-lic" class="inp" value="${esc(e.license||'')}" placeholder="MIT, …"></label>
-        <label>Risco<select id="pl-saf" class="inp">${safOpt('recon','recon')}${safOpt('ativo','ativo')}${safOpt('ofensivo-lab','ofensivo · lab')}</select></label>
-      </div>
-      <label>Como instalar no host<textarea id="pl-install" class="inp mono" rows="2" style="resize:vertical" placeholder="go install … / git clone … / apt install …">${esc(e.install||'')}</textarea></label>
-      <label>Como o agente usa <span class="muted">(exemplo de comando)</span><textarea id="pl-invoke" class="inp mono" rows="2" style="resize:vertical" placeholder="ex.: subfinder -d alvo.com -silent">${esc(e.invoke||'')}</textarea></label>
-      <label>Tags <span class="muted">(separadas por vírgula)</span><input id="pl-tags" class="inp" value="${esc((e.tags||[]).join(', '))}" placeholder="recon, subdomain"></label>
-    </div>
-    <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
-      <button class="ibtn" id="pl-save">${isEdit?'Salvar alterações':'Acoplar'}</button>
-      <button class="ibtn ghost" id="pl-cancel">Cancelar</button></div>
-    <div id="pl-msg" class="bad" style="margin-top:8px;font-size:12px"></div>`;
-  $('#pl-cancel').onclick=closeDrawer; $('#pl-save').onclick=()=>savePlugin(isEdit?e.id:null);
-  openDrawer();
-}
-async function savePlugin(id){
-  const msg=$('#pl-msg');
-  const tags=($('#pl-tags').value||'').split(',').map(s=>s.trim()).filter(Boolean);
-  const body={ name:$('#pl-name').value.trim(), description:$('#pl-desc').value.trim(), repo:$('#pl-repo').value.trim(),
-    category:$('#pl-cat').value, scope:$('#pl-scope').value, language:$('#pl-lang').value.trim(), license:$('#pl-lic').value.trim(),
-    safety:$('#pl-saf').value, install:$('#pl-install').value, invoke:$('#pl-invoke').value, tags };
-  if(!body.name){msg.textContent='informe o nome da ferramenta';return;}
-  if(id)body.id=id;
-  try{
-    const r=await fetch(id?'/api/plugins/update':'/api/plugins',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const j=await r.json().catch(()=>({}));
-    if(!r.ok){msg.textContent='erro: '+(j.error||r.status);return;}
-    closeDrawer(); await loadPlugins();
-  }catch(e){msg.textContent='erro: '+e.message;}
-}
-
 const KCATS=['auth','jwt','idor','access-control','injection','xss','ssrf','xxe','deserialization','upload','lfi','graphql','csrf','secrets','redirect','logic','web'];
 const DOMAIN_ORDER=['active-directory','ia-agentes','nuvem','acesso-identidade','injecao','ssrf-redirect','arquivos-exec','api','cripto','logica-negocio','config-exposicao','rede-infra','binario','posexploracao','mobile','recon','outros'];
 function domBadge(d){ if(!d)return ''; return '<span class="badge" style="background:#6366f122;color:#818cf8;border-color:#6366f155" title="domínio (classificação)">'+esc(d)+'</span>'; }
@@ -2276,6 +2379,8 @@ async function renderIntegrations(vv){
     </div>
     <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><button class="ibtn" id="in-q-go">Consultar</button><button class="ibtn ghost" id="in-q-clear">Limpar</button><label class="muted" style="font-size:12px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="in-q-ref"> incluir refutados</label><span class="muted" id="in-q-info" style="font-size:12px"></span></div></div>
     <div id="in-items" style="margin-top:10px"></div>
+    <h4 style="margin:18px 0 8px;font-size:13px">Serviços que leem missões</h4>
+    <div id="in-ponte"><div class="muted">carregando…</div></div>
     <details id="in-tpl" style="margin-top:18px"><summary style="cursor:pointer;font-weight:600;font-size:13px">📄 Contrato que o sistema externo implementa (v<span id="in-schema">1</span>) — rotas, campos e exemplos</summary><div id="in-tpl-body" class="muted" style="margin-top:10px">carregando…</div></details>`;
   $('#in-connect').onclick=()=>openIntegrationConnect(null);
   $('#in-q-go').onclick=runIntegrationLookup;
@@ -2283,6 +2388,7 @@ async function renderIntegrations(vv){
   $$('#vv [id^="in-q-"]').forEach(i=>{ if(i.tagName==='INPUT'&&i.type!=='checkbox')i.onkeydown=e=>{if(e.key==='Enter')runIntegrationLookup();}; });
   $('#in-tpl').addEventListener('toggle',e=>{ if(e.target.open)loadIntegrationContract(); });
   S.inLookup=null; S.inWarn=[];
+  renderPonte($('#in-ponte'));
   await loadIntegrations(); renderIntegrationItems();
 }
 async function loadIntegrations(){
@@ -2893,9 +2999,15 @@ async function poll(){
     S.tasksPending=s.tasks_pending||0; S.curTaskId=s.task_id||''; S.curTaskGoal=s.task||'';
     S.proxyActive=s.proxy_active||''; S.vpnActive=s.vpn_active||'';
     if(S.running && S.curTaskId && S.streamTaskId!==S.curTaskId){
+      const firstBoot=!S._booted;
       S.streamTaskId=S.curTaskId;
+      if(firstBoot && S._liveHydrated!==S.curTaskId){
+        S._liveHydrated=S.curTaskId;
+        hydrateFromLog(S.curTaskId,{live:true}).then(()=>{ if(S.nav==='task'&&S.openTaskId===S.curTaskId&&activeTab==='transcript')renderTranscript(); });
+      }
       if(S.nav==='task'&&S.openTaskId===S.curTaskId&&activeTab==='transcript')renderTranscript();
     }
+    S._booted=true;
     if(s.task)S.goal=s.task; if(s.round){S.round=s.round;S.total=s.total||S.total;}
     updateHeader(); renderSidebar();
     if(S.nav==='tasks'){ loadTasks(); return; }
@@ -2963,7 +3075,7 @@ $('#h-cancel').onclick=stopMission;
 initChannels(); parseHash(); renderSidebar(); route(); updateHeader();
 window.addEventListener('hashchange',()=>{ const bn=S.nav, bi=S.openTaskId; parseHash(); if(S.nav!==bn||S.openTaskId!==bi) route(); });
 const ev=new EventSource('/api/events');
-ev.onmessage=e=>onLine(e.data);
+ev.onmessage=e=>onLine(e.data, +e.lastEventId||0);
 ev.onerror=()=>{};
 poll(); setInterval(poll,4000);
 </script>

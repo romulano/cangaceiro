@@ -91,6 +91,12 @@ type Client struct {
 	Name    string
 	Retries int
 	Backoff time.Duration
+
+	// Prioridade marca as chamadas deste cliente como prioritárias no gateway
+	// (arauto): manda o header X-Arauto-Prioridade, que roteia a chamada para o
+	// pool paralelo dedicado (ARAUTO_PRIORITARIAS), separado da fila comum. A
+	// forja usa isto para não ficar atrás dos workers da missão na fila.
+	Prioridade bool
 }
 
 func New(baseURL, token, model string) *Client {
@@ -189,6 +195,9 @@ func (c *Client) chatOnce(ctx context.Context, body []byte) (msg Message, finish
 	req.Header.Set("Content-Type", "application/json")
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	if c.Prioridade {
+		req.Header.Set("X-Arauto-Prioridade", "1")
 	}
 
 	resp, err := c.HTTP.Do(req)

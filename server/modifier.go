@@ -23,6 +23,7 @@ import (
 	"cangaceiro/broker"
 	"cangaceiro/llm"
 	"cangaceiro/store"
+	"cangaceiro/tool"
 )
 
 const (
@@ -903,14 +904,18 @@ func (m *Modifier) runGo(ctx context.Context, timeout time.Duration, script stri
 	gopath, _ := filepath.Abs(filepath.Join(m.DataDir, "modificador", "gopath"))
 	_ = os.MkdirAll(gopath, 0o755)
 
+	bin, local, err := tool.CompiladorGo()
+	if err != nil {
+		return "", err
+	}
 	var cmd *exec.Cmd
-	if goBin, err := exec.LookPath("go"); err == nil {
+	if local {
 		cmd = exec.CommandContext(ctx, "sh", "-c", script)
 		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(goBin)+":"+os.Getenv("PATH"),
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+":"+os.Getenv("PATH"),
 			"GOFLAGS=-buildvcs=false", "CGO_ENABLED=0", "GOCACHE="+cache, "GOPATH="+gopath)
-	} else if dockerBin, err := exec.LookPath("docker"); err == nil {
-		cmd = exec.CommandContext(ctx, dockerBin,
+	} else {
+		cmd = exec.CommandContext(ctx, bin,
 			"run", "--rm",
 			"-v", root+":/src", "-w", "/src",
 			"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
@@ -918,8 +923,6 @@ func (m *Modifier) runGo(ctx context.Context, timeout time.Duration, script stri
 			"-e", "GOCACHE=/gocache", "-e", "GOPATH=/gopath", "-e", "HOME=/tmp",
 			"-e", "GOFLAGS=-buildvcs=false", "-e", "CGO_ENABLED=0",
 			modGoImage, "sh", "-c", "export PATH=/usr/local/go/bin:$PATH; "+script)
-	} else {
-		return "", fmt.Errorf("sem toolchain Go: nem 'go' nem 'docker' no host")
 	}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {

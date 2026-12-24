@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,22 +23,28 @@ type Forge struct {
 	// Broker: portão de política + auditoria para a compilação. nil = sem portão.
 	Broker *broker.Broker
 
-	mu     sync.Mutex
-	client llm.Chatter
-	out    io.Writer
+	mu       sync.Mutex
+	client   llm.Chatter // LLM primária da forja (perfil papel "forja", se houver)
+	fallback llm.Chatter // LLM padrão (a corrente): usada se a primária recusar/falhar
+	out      io.Writer
 }
 
-func (f *Forge) SetContext(c llm.Chatter, out io.Writer) {
+// SetContext liga a forja à LLM primária e à de reserva. primary é a LLM
+// dedicada da forja (perfil com papel "forja"); fallback é a LLM corrente da
+// missão, acionada se a primária recusar ou falhar. Quando não há LLM dedicada,
+// os dois chegam iguais (a corrente) e não há troca.
+func (f *Forge) SetContext(primary, fallback llm.Chatter, out io.Writer) {
 	f.mu.Lock()
-	f.client = c
+	f.client = primary
+	f.fallback = fallback
 	f.out = out
 	f.mu.Unlock()
 }
 
-func (f *Forge) ctxVals() (llm.Chatter, io.Writer) {
+func (f *Forge) ctxVals() (llm.Chatter, llm.Chatter, io.Writer) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.client, f.out
+	return f.client, f.fallback, f.out
 }
 
 func (f *Forge) Name() string { return "forge_program" }
@@ -98,7 +103,7 @@ type forgeOut struct {
 }
 
 func (f *Forge) say(format string, a ...any) {
-	_, out := f.ctxVals()
+	_, _, out := f.ctxVals()
 	if out == nil {
 		return
 	}
@@ -123,16 +128,16 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	if strings.TrimSpace(a.Purpose) == "" {
 		return "", fmt.Errorf("descreva o propósito (purpose)")
 	}
-	client, _ := f.ctxVals()
+	client, fallback, _ := f.ctxVals()
+	if client == nil {
+		client = fallback
+	}
 	if client == nil {
 		return "", fmt.Errorf("forja indisponível: nenhum LLM configurado para a tarefa")
 	}
-	if _, goErr := exec.LookPath("go"); goErr != nil {
-		if _, dkErr := exec.LookPath("docker"); dkErr != nil {
-			f.say("✗ sem toolchain Go (nem 'go' no PATH, nem 'docker') — não dá para forjar %q", a.Name)
-			return "", fmt.Errorf("forja indisponível: não há toolchain Go — nem 'go' no PATH nem 'docker' para o fallback. Rode o Cangaceiro pelo container (docker compose) ou instale o Go no host; enquanto isso, use http_request/bash e os programas já prontos (programs_list)")
-		}
-		f.say("nota: 'go' não está no host; vou compilar pelo container golang (fallback)")
+	if _, _, err := CompiladorGo(); err != nil {
+		f.say("✗ %v — não dá para forjar %q", err, a.Name)
+		return "", fmt.Errorf("forja indisponível: %w. Enquanto isso, use http_request/bash e os programas já prontos (programs_list)", err)
 	}
 	toolDir := filepath.Join(f.Dir, a.Name)
 	if f.Broker != nil {
@@ -175,17 +180,35 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	}
 
 	const maxAttempts = 3
+	// Uma vez começada, a forja FINALIZA mesmo que a missão pare (teto de tempo
+	// atingido ou cancelamento): usamos um contexto PRÓPRIO, desacoplado do
+	// cancelamento da missão, para não deixar um programa pela metade no arsenal.
+	// Tem teto próprio (geração + até maxAttempts compilações) para nunca rodar
+	// sem fim; como o processo do servidor segue vivo após a missão, o goroutine
+	// da forja conclui e grava o programa em programas/<nome>/.
+	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), wait*maxAttempts+5*time.Minute)
+	defer fcancel()
 	var lastBuildLog string
+	usandoFallback := false
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+		if fctx.Err() != nil {
+			return "", fctx.Err()
 		}
 		if attempt == 1 {
 			f.say("gerando código com a LLM…")
 		} else {
 			f.say("corrigindo e recompilando (tentativa %d/%d)…", attempt, maxAttempts)
 		}
-		out, err := f.generate(ctx, client, msgs)
+		out, err := f.generate(fctx, client, msgs)
+		if err != nil && !usandoFallback && fallback != nil && fallback != client {
+			// A LLM dedicada da forja recusou ou falhou: cai para a LLM padrão
+			// (a corrente da missão) e tenta de novo, sem gastar uma tentativa de
+			// compilação à toa.
+			f.say("a LLM da forja recusou/falhou (%v) — recorrendo à LLM padrão", err)
+			client = fallback
+			usandoFallback = true
+			out, err = f.generate(fctx, client, msgs)
+		}
 		if err != nil {
 			return "", fmt.Errorf("a LLM não gerou os arquivos: %w", err)
 		}
@@ -202,7 +225,7 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 		f.say("escrevi programas/%s/ (%s); compilando… (normalmente ~10–40s; na 1ª vez o container baixa o cache do toolchain)", a.Name, fileNames(files))
 
 		start := time.Now()
-		log, berr := f.buildWithProgress(ctx, toolDir, a.Name, wait)
+		log, berr := f.buildWithProgress(fctx, toolDir, a.Name, wait)
 		lastBuildLog = log
 		if berr == nil {
 			f.say("✓ %s compilado em %ds — pronto. Rode com program_run name=%s", a.Name, int(time.Since(start).Seconds()), a.Name)

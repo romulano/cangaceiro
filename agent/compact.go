@@ -64,6 +64,12 @@ func (a *Agent) maybeCompact(ctx context.Context) {
 		}
 		s--
 	}
+	// Se NEM a última mensagem coube no orçamento recente, o laço acima sai com
+	// s == len(history): mantenha ao menos a última mensagem no bloco recente —
+	// isso também evita o índice fora do range em a.history[s] logo abaixo.
+	if s >= len(a.history) {
+		s = len(a.history) - 1
+	}
 	for s > anchor && a.history[s].Role == "tool" {
 		s--
 	}

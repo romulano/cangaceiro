@@ -15,6 +15,30 @@ var reToolName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 
 func SafeToolName(name string) bool { return reToolName.MatchString(name) }
 
+const goImage = "golang:1.23-bookworm"
+
+// marcaDocker é o arquivo que o Docker cria em todo contêiner. Variável só para os testes.
+var marcaDocker = "/.dockerenv"
+
+// CompiladorGo é a trava de onde se compila, por decisão do dono do projeto:
+//   - Cangaceiro dentro do Docker: o Go da própria imagem (local = true);
+//   - Cangaceiro na máquina: o contêiner golang, NUNCA o Go do host, nem quando ele existe.
+//
+// Não há plano B entre os dois: se o caminho certo falta, é erro.
+func CompiladorGo() (bin string, local bool, err error) {
+	if _, e := os.Stat(marcaDocker); e == nil {
+		if bin, err = exec.LookPath("go"); err != nil {
+			return "", true, fmt.Errorf("rodando no Docker, a compilação usa o Go da própria imagem, e o 'go' não está no PATH dela")
+		}
+		return bin, true, nil
+	}
+	if bin, err = exec.LookPath("docker"); err != nil {
+		return "", false, fmt.Errorf("rodando na máquina, a compilação é feita só pelo Docker (%s), e o 'docker' não está no PATH", goImage)
+	}
+	return bin, false, nil
+}
+
+// BuildProgram compila toolDir, sem baixar módulos, e deixa o binário na pasta.
 func BuildProgram(ctx context.Context, toolDir, name, cacheDir string, timeout time.Duration) (string, error) {
 	if !SafeToolName(name) {
 		return "", fmt.Errorf("nome de ferramenta inválido: %q", name)
@@ -38,41 +62,27 @@ func BuildProgram(ctx context.Context, toolDir, name, cacheDir string, timeout t
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	inner := fmt.Sprintf(`export PATH="/usr/local/go/bin:/go/bin:$PATH"; set -e; cd /app; [ -f go.mod ] || go mod init %s >/dev/null 2>&1; GOFLAGS=-buildvcs=false go build -o %s .`, name, name)
-
-	var hostLog string
-	if goBin, err := exec.LookPath("go"); err == nil {
-		shell := fmt.Sprintf(`cd %q; [ -f go.mod ] || %q mod init %s >/dev/null 2>&1; GOFLAGS=-buildvcs=false %q build -o %s .`,
-			absDir, goBin, name, goBin, name)
-		cmd := exec.CommandContext(ctx, "bash", "-lc", shell)
-		cmd.Env = append(os.Environ(),
-			"GOPROXY=off", "GOCACHE="+absCache, "GOFLAGS=-buildvcs=false")
-		out, runErr := cmd.CombinedOutput()
-		if runErr == nil {
-			if _, statErr := os.Stat(filepath.Join(absDir, name)); statErr == nil {
-				return string(out), nil
-			}
-		}
-		hostLog = string(out)
-	}
-
-	dockerBin, err := exec.LookPath("docker")
+	bin, local, err := CompiladorGo()
 	if err != nil {
-		if hostLog != "" {
-			return hostLog, fmt.Errorf("go do host falhou e não há 'docker' para o fallback")
-		}
-		return "", fmt.Errorf("sem toolchain Go: nem 'go' (funcional) nem 'docker' no host")
+		return "", err
 	}
-	args := []string{
-		"run", "--rm",
-		"-v", absDir + ":/app", "-w", "/app",
-		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-		"-v", absCache + ":/gocache",
-		"-e", "GOPROXY=off", "-e", "GOCACHE=/gocache",
-		"-e", "GOPATH=/tmp/gopath", "-e", "HOME=/tmp",
-		"golang:1.23-bookworm", "bash", "-lc", inner,
+	script := fmt.Sprintf(`set -e; [ -f go.mod ] || go mod init %s >/dev/null 2>&1; go build -o %s .`, name, name)
+	var cmd *exec.Cmd
+	if local {
+		cmd = exec.CommandContext(ctx, "sh", "-c", script)
+		cmd.Dir = absDir
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+":"+os.Getenv("PATH"),
+			"GOPROXY=off", "GOCACHE="+absCache, "GOFLAGS=-buildvcs=false")
+	} else {
+		cmd = exec.CommandContext(ctx, bin,
+			"run", "--rm",
+			"-v", absDir+":/app", "-w", "/app",
+			"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+			"-v", absCache+":/gocache",
+			"-e", "GOPROXY=off", "-e", "GOCACHE=/gocache", "-e", "GOFLAGS=-buildvcs=false",
+			"-e", "GOPATH=/tmp/gopath", "-e", "HOME=/tmp",
+			goImage, "sh", "-c", "export PATH=/usr/local/go/bin:$PATH; "+script)
 	}
-	cmd := exec.CommandContext(ctx, dockerBin, args...)
 	out, runErr := cmd.CombinedOutput()
 	text := string(out)
 	if ctx.Err() == context.DeadlineExceeded {

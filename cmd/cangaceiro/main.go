@@ -31,6 +31,7 @@ import (
 	"cangaceiro/llm"
 	"cangaceiro/mcp"
 	"cangaceiro/netctl"
+	"cangaceiro/ponte"
 	"cangaceiro/proxy"
 	"cangaceiro/rag"
 	"cangaceiro/report"
@@ -162,6 +163,7 @@ func main() {
 		compactK    = flag.Int("compact-k", atoiDefault(env("CANGACEIRO_COMPACT_K", "0"), 0), "limiar (tokens estimados) p/ RESUMIR o histórico do worker via LLM antes do próximo passo (0 = desligado; vale só a truncagem por context_k)")
 		serve       = flag.Bool("serve", false, "roda como servidor HTTP (API + UI) em vez do chat no terminal")
 		addr        = flag.String("addr", env("CANGACEIRO_ADDR", "127.0.0.1:8799"), "endereço do servidor HTTP (com -serve)")
+		ponteAddr   = flag.String("ponte-addr", env("CANGACEIRO_PONTE_ADDR", ""), "endereço(s) IP:porta, separados por vírgula, onde serviços externos LEEM missões encerradas (com -serve); vazio = desligado")
 		workers     = flag.Int("workers", atoiDefault(env("CANGACEIRO_WORKERS", "3"), 3), "workers em paralelo por rodada numa missão")
 		rounds      = flag.Int("rounds", atoiDefault(env("CANGACEIRO_RONDAS", "8"), 8), "rodadas de replanejamento (planner) por missão")
 		intelEvery  = flag.String("intel-refresh", env("CANGACEIRO_INTEL_REFRESH", "6h"), "intervalo de atualização das fontes de inteligência (ex.: 6h, 30m; 0 = desligado)")
@@ -246,13 +248,6 @@ func main() {
 	}
 	seedPlaywrightSkill(skillStore)
 	seedDomainSkills(skillStore)
-
-	pluginStore, err := store.OpenPlugins(filepath.Join(*dataDir, "plugins.jsonl"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "não abri os plugins:", err)
-		os.Exit(1)
-	}
-	pluginStore.SeedCatalog()
 
 	db, err := store.OpenDB(filepath.Join(*dataDir, "cangaceiro.db"))
 	if err != nil {
@@ -543,7 +538,7 @@ func main() {
 		runServer(*addr, proxyURL, token, &scopeDesc, *autoApprove, &serverDeps{
 			client: client, reg: reg, g: g, st: st, hub: hub, intel: intelStore,
 			tasks: taskStore, profiles: profileStore, settings: settingsStore,
-			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, experience: experienceStore, gaiola: gaiola, gaiolaTok: gaiolaTok, plugins: pluginStore, integrations: integrationHub, experienceTool: experienceTool, forge: forgeTool, shield: shd, brk: brk, roeDesc: roeDesc, progsDir: absProgs,
+			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, experience: experienceStore, gaiola: gaiola, gaiolaTok: gaiolaTok, integrations: integrationHub, ponte: ponte.Nova(ponte.Fonte{Store: st, Tasks: taskStore}, store.OpenPonte(db), os.Stderr), ponteAddr: *ponteAddr, experienceTool: experienceTool, forge: forgeTool, shield: shd, brk: brk, roeDesc: roeDesc, progsDir: absProgs,
 			baseURL: *baseURL, maxSteps: *maxSteps, workers: *workers, rounds: *rounds, compactK: *compactK,
 			intelEvery: parseDurDefault(*intelEvery, 6*time.Hour),
 			h1Every:    parseDurDefault(*h1Every, 24*time.Hour),
@@ -554,7 +549,8 @@ func main() {
 		return
 	}
 
-	forgeTool.SetContext(client, os.Stdout)
+	fgPrimary, fgFallback := forgeClients(profileStore, client)
+	forgeTool.SetContext(fgPrimary, fgFallback, os.Stdout)
 	experienceTool.SetJudge(client)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -645,7 +641,7 @@ func main() {
 			mission := &agent.Mission{
 				LLM: client, Tools: reg, Guard: g, Store: st,
 				ScopeDesc: scopeDesc, Out: os.Stdout, MaxRounds: *rounds, WorkerSteps: *maxSteps, Workers: *workers,
-				Skills: skillStore, Knowledge: knowledgeStore, Plugins: pluginStore,
+				Skills: skillStore, Knowledge: knowledgeStore,
 				Shield: shd, RoE: roeDesc, CompactK: *compactK,
 			}
 			if err := mission.Run(ctx, goal); err != nil {
@@ -824,8 +820,9 @@ type serverDeps struct {
 	experience     *store.ExperienceStore
 	gaiola         *rag.Gaiola
 	gaiolaTok      string
-	plugins        *store.PluginStore
 	integrations   *integ.Hub
+	ponte          *ponte.API
+	ponteAddr      string
 	experienceTool *tool.Experience
 	forge          *tool.Forge
 	shield         *shield.Shield
@@ -888,7 +885,7 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 	srv := &server.Server{
 		Store: d.st, Hub: d.hub, Token: token, Intel: d.intel, Notes: noteBox,
 		Tasks: d.tasks, Profiles: d.profiles, Client: d.client, Settings: d.settings,
-		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Experience: d.experience, Gaiola: d.gaiola, Plugins: d.plugins, Integrations: d.integrations, ProgsDir: d.progsDir,
+		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Experience: d.experience, Gaiola: d.gaiola, Integrations: d.integrations, Ponte: d.ponte, ProgsDir: d.progsDir,
 		Scope: getScope,
 		Mod: &server.Modifier{
 			ProjectDir: d.modDir, DataDir: d.dataDir, ExePath: selfExePath(),
@@ -937,8 +934,9 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 			chat := chatterForTask(d.profiles, profile, d.client, failover, d.hub)
 			wchat := workerChatterForTask(d.profiles, failover, d.hub)
 			if d.forge != nil {
-				d.forge.SetContext(chat, d.hub)
-				defer d.forge.SetContext(nil, nil)
+				fgPrimary, fgFallback := forgeClients(d.profiles, forgeDefaultClient(d.profiles, profile, d.client))
+				d.forge.SetContext(fgPrimary, fgFallback, d.hub)
+				defer d.forge.SetContext(nil, nil, nil)
 			}
 			if d.experienceTool != nil {
 				d.experienceTool.SetJudge(chat)
@@ -1040,7 +1038,6 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 				Skills:       d.skills,
 				Knowledge:    d.knowledge,
 				Experience:   d.experience,
-				Plugins:      d.plugins,
 				Integrations: d.integrations,
 				Briefing:     briefing,
 				Restrictions: t.Restrictions,
@@ -1097,6 +1094,7 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 	httpSrv := &http.Server{Addr: addr, Handler: srv.Routes()}
 	srv.StartKnowledgeAutoUpdate(d.h1Every)
 	d.integrations.StartAuto(10 * time.Minute)
+	d.ponte.Escutar(ctx, d.ponteAddr)
 	go srv.RunQueue(ctx)
 	go func() {
 		<-ctx.Done()
@@ -1218,6 +1216,50 @@ func usageBudgetForTask(ts *store.TaskStore, t *store.Task, profile *store.LLMPr
 		b.StartPct, b.HasStart = *t.UsageStartPct, true
 	}
 	return b
+}
+
+// withPriority devolve uma cópia do cliente marcada como prioritária (manda o
+// header X-Arauto-Prioridade no gateway), sem mexer no original que a missão usa.
+func withPriority(c *llm.Client) *llm.Client {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.Prioridade = true
+	return &cp
+}
+
+// forgeDefaultClient resolve a LLM corrente (a "que está rodando") como cliente
+// concreto, para a forja usar de reserva: a escolhida da tarefa, senão a ativa,
+// senão a primeira cadastrada, senão o cliente do .env/flags.
+func forgeDefaultClient(ps *store.ProfileStore, chosen *store.LLMProfile, base *llm.Client) *llm.Client {
+	if chosen != nil {
+		return server.ClientFromProfile(*chosen)
+	}
+	if ps != nil {
+		if p, ok := ps.Active(); ok {
+			return server.ClientFromProfile(p)
+		}
+		if p, ok := ps.Primary(); ok {
+			return server.ClientFromProfile(p)
+		}
+	}
+	return base
+}
+
+// forgeClients monta os dois clientes da forja, ambos já prioritários (a forja
+// vai sempre para a fila de prioridade do arauto): a LLM dedicada (perfil com
+// papel "forja"), se cadastrada, como primária; e a LLM corrente (def) como
+// reserva, acionada se a dedicada recusar. Sem perfil "forja", os dois são a
+// corrente — a forja usa a que está rodando e não há troca.
+func forgeClients(ps *store.ProfileStore, def *llm.Client) (primary, fallback *llm.Client) {
+	fallback = withPriority(def)
+	if ps != nil {
+		if p, ok := ps.ByRoleExact("forja"); ok {
+			return withPriority(server.ClientFromProfile(p)), fallback
+		}
+	}
+	return fallback, fallback
 }
 
 func chatterForTask(ps *store.ProfileStore, chosen *store.LLMProfile, fallback *llm.Client, failover bool, out io.Writer) llm.Chatter {
