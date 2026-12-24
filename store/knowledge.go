@@ -43,6 +43,7 @@ type KnowledgeStore struct {
 	mu    sync.Mutex
 	db    *sql.DB
 	items []*Knowledge
+	rag   Rag
 }
 
 const knowledgeCols = `id, title, category, tags, trigger_text, technique, source, source_url, severity, enabled, created, updated`
@@ -120,10 +121,20 @@ func writeKnowledge(x execer, k *Knowledge) error {
 }
 
 func (ks *KnowledgeStore) persist(k *Knowledge) {
+	if ks.rag != nil {
+		ks.rag.Anotar(RagConhecimento+":"+k.ID, k)
+		return
+	}
 	logDBErr("gravar conhecimento "+k.ID, writeKnowledge(ks.db, k))
 }
 
 func (ks *KnowledgeStore) remove(ids ...string) {
+	if ks.rag != nil {
+		for _, id := range ids {
+			ks.rag.Anotar(RagConhecimento+":"+id, nil)
+		}
+		return
+	}
 	tx, err := ks.db.Begin()
 	if err != nil {
 		logDBErr("apagar conhecimento", err)

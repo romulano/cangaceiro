@@ -50,6 +50,15 @@ type opcoes struct {
 	rate     float64
 	timeout  time.Duration
 	maxCorpo int64
+
+	emitir       string
+	emitirMetodo string
+	emitirCorpo  string
+	campo        string
+	guardar      string
+	quantos      int
+	apos         string
+	marca        string
 }
 
 func uso() {
@@ -68,6 +77,20 @@ USO
   authzprobe -u "https://api.alvo.lab/nota/FUZZ" -ids 1000-1100 \
              -como "Authorization: Bearer TOKEN_B" -seu 1007
 
+  # C) recurso aberto por token de uso único: um token novo por requisição
+  authzprobe -u "https://api.alvo.lab/org/7/export?access_token={TOKEN}" \
+             -emitir https://api.alvo.lab/org/7/nonce -campo jti_uuid \
+             -dono "Authorization: Bearer A" -como "Authorization: Bearer B"
+
+  # D) o token sobrevive à revogação? Duas fases, com a revogação no meio
+  authzprobe -u "...{TOKEN}" -emitir ... -campo jti_uuid -guardar tokens.json \
+             -como "Authorization: Bearer MEMBRO" -dono "Authorization: Bearer DONO"
+  #    (tire o acesso do MEMBRO e crie um dado novo)
+  #    o MESMO comando, trocando -guardar por -apos-revogacao e somando -marca
+  authzprobe -u "...{TOKEN}" -emitir ... -apos-revogacao tokens.json \
+             -como "Authorization: Bearer MEMBRO" -dono "Authorization: Bearer DONO" \
+             -marca "texto do dado novo"
+
 OPÇÕES
   -u        URL. Com FUZZ no caminho, na query ou no corpo, entra o modo B.
   -m        método (padrão GET)            -d  corpo (aceita FUZZ)
@@ -82,11 +105,23 @@ OPÇÕES
   -rate     teto de requisições por segundo (0 = sem teto)
   -json     NDJSON em stdout (ver ../EVENTOS.md)
 
+TOKEN DE USO ÚNICO (modos C e D)
+  -emitir          URL que emite o token; {TOKEN} em -u, -d ou -H recebe o valor
+  -emitir-m        método da emissão (padrão POST)     -emitir-d  corpo da emissão
+  -campo           campo do JSON com o token (ex.: data.jti_uuid). Sem ele, só
+                   funciona se a resposta tiver um único texto
+  -guardar         fase 1: emite e guarda tokens SEM usar, neste arquivo novo
+  -n               quantos guardar (padrão 3, máximo 20)
+  -apos-revogacao  fase 2: usa os tokens guardados, depois da revogação
+  -marca           texto de um dado criado DEPOIS da revogação
+
 O QUE SAI
   idor-confirmada          outra identidade leu o recurso de um terceiro
   acesso-sem-autenticacao  o recurso autenticado responde sem credencial nenhuma
   id-enumeravel            a resposta distingue identificador que existe do que
                            não existe (não é IDOR: é a metade do caminho)
+  token-ao-portador        o token sozinho abre o recurso, sem sessão
+  autorizacao-obsoleta     token emitido antes da revogação ainda dá acesso
 `)
 }
 
@@ -109,10 +144,23 @@ func parse(args []string) opcoes {
 	fs.DurationVar(&o.timeout, "timeout", 12*time.Second, "")
 	fs.BoolVar(&jsonOut, "json", false, "")
 	fs.Int64Var(&o.maxCorpo, "maxcorpo", 512*1024, "")
+	fs.StringVar(&o.emitir, "emitir", "", "")
+	fs.StringVar(&o.emitirMetodo, "emitir-m", "POST", "")
+	fs.StringVar(&o.emitirCorpo, "emitir-d", "", "")
+	fs.StringVar(&o.campo, "campo", "", "")
+	fs.StringVar(&o.guardar, "guardar", "", "")
+	fs.IntVar(&o.quantos, "n", 3, "")
+	fs.StringVar(&o.apos, "apos-revogacao", "", "")
+	fs.StringVar(&o.marca, "marca", "", "")
 
 	if err := fs.Parse(args); err != nil {
 		uso()
 		fmt.Fprintf(os.Stderr, "\n%s: %v\n", toolName, err)
+		os.Exit(2)
+	}
+	if msg := conferirToken(o); msg != "" {
+		uso()
+		fmt.Fprintf(os.Stderr, "\n%s: %s\n", toolName, msg)
 		os.Exit(2)
 	}
 	if o.url == "" {
@@ -131,9 +179,7 @@ func parse(args []string) opcoes {
 			}[temFuzz])
 		os.Exit(2)
 	}
-	switch strings.ToUpper(o.metodo) {
-	case "GET", "HEAD", "OPTIONS", "POST":
-	default:
+	if !soLeitura(o.metodo) {
 		uso()
 		fmt.Fprintf(os.Stderr, "\n%s: -m %s não é aceito. Esta ferramenta só lê "+
 			"(GET, HEAD, OPTIONS, POST). Métodos que escrevem, à mão.\n", toolName, o.metodo)
@@ -143,6 +189,38 @@ func parse(args []string) opcoes {
 		o.threads = 1
 	}
 	return o
+}
+
+func soLeitura(metodo string) bool {
+	switch strings.ToUpper(metodo) {
+	case "GET", "HEAD", "OPTIONS", "POST":
+		return true
+	}
+	return false
+}
+
+// conferirToken valida a combinação das opções dos modos C e D.
+func conferirToken(o opcoes) string {
+	switch {
+	case o.apos != "" && o.guardar != "":
+		return "-guardar é a fase 1 e -apos-revogacao é a fase 2: use uma de cada vez"
+	case o.apos != "" && (o.url == "" || o.emitir == ""):
+		return "-apos-revogacao precisa de -u e -emitir iguais aos da fase 1: o alvo tem de estar na linha de " +
+			"comando, onde o portão de escopo o vê"
+	case o.marca != "" && o.apos == "":
+		return "-marca só vale com -apos-revogacao"
+	case (o.emitir != "") != usaToken(o):
+		return "-emitir e {TOKEN} andam juntos: a URL que emite o token e o lugar onde ele entra (-u, -d ou -H)"
+	case o.guardar != "" && o.emitir == "":
+		return "-guardar precisa de -emitir e de {TOKEN} na requisição"
+	case o.emitir != "" && strings.Contains(o.url+o.corpo, marcador):
+		return "FUZZ não combina com -emitir: teste um recurso por vez"
+	case o.emitir != "" && !soLeitura(o.emitirMetodo):
+		return "-emitir-m aceita só GET, HEAD, OPTIONS e POST"
+	case o.guardar != "" && (o.quantos < 1 || o.quantos > maxGuardados):
+		return fmt.Sprintf("-n vai de 1 a %d", maxGuardados)
+	}
+	return ""
 }
 
 func diga(format string, a ...any) {
@@ -171,9 +249,16 @@ func main() {
 	lim := novoLimitador(o.rate)
 
 	var err error
-	if strings.Contains(o.url, marcador) || strings.Contains(o.corpo, marcador) {
+	switch {
+	case o.apos != "":
+		err = usarGuardados(ctx, cliente, o, lim)
+	case o.guardar != "":
+		err = guardarTokens(ctx, cliente, o, lim)
+	case o.emitir != "":
+		err = trocarIdentidadeComToken(ctx, cliente, o, lim)
+	case strings.Contains(o.url, marcador) || strings.Contains(o.corpo, marcador):
 		err = enumerar(ctx, cliente, o, lim)
-	} else {
+	default:
 		err = trocarIdentidade(ctx, cliente, o, lim)
 	}
 	if err != nil {
@@ -212,6 +297,24 @@ func trocarIdentidade(ctx context.Context, c *http.Client, o opcoes, lim *limita
 		diga("Ele é público — não há controle de acesso aqui para estar quebrado.")
 		emit("log", evt{"msg": "oráculo inconclusivo: " + o.url + " responde igual com e sem credencial"})
 		return nil
+	}
+
+	// O "sim" do dono pode ter GASTADO o recurso (token de uso único). Aí as outras
+	// identidades são recusadas por isso, e a recusa não prova controle de acesso.
+	if aceitou(dono) && !aceitou(anon) {
+		denovo, ok := pedir(ctx, c, o, o.url, o.corpo, o.dono, lim)
+		if !ok {
+			return fmt.Errorf("o alvo não respondeu à repetição do -dono")
+		}
+		if !denovo.igual(dono) {
+			diga("dono, 2ª  : %s", denovo)
+			diga("")
+			diga("PARANDO: a MESMA requisição do dono mudou de resposta na segunda vez. O recurso parece")
+			diga("de uso único: o primeiro acesso o gastou, e a recusa às outras identidades não prova nada.")
+			diga("Se a requisição leva um token, use -emitir e {TOKEN} para um token novo por identidade.")
+			emit("log", evt{"msg": "oráculo inconclusivo: " + o.url + " muda de resposta ao repetir com o dono (uso único?)"})
+			return nil
+		}
 	}
 
 	achou := 0
@@ -317,6 +420,7 @@ func enumerar(ctx context.Context, c *http.Client, o opcoes, lim *limitador) err
 				if !ok || r.igual(base) {
 					return
 				}
+				r.corpo = nil // a lista pode ter 100 mil ids; só a medida interessa
 				a := achado{ID: id, R: r}
 				switch {
 				case temControle && r.soma == controle.soma:
@@ -457,6 +561,7 @@ type resposta struct {
 	status int
 	tam    int
 	soma   string
+	corpo  []byte
 }
 
 func (r resposta) String() string { return fmt.Sprintf("%d (%d bytes)", r.status, r.tam) }
@@ -506,7 +611,7 @@ func pedir(ctx context.Context, c *http.Client, o opcoes, alvo, corpo string, id
 	defer resp.Body.Close()
 	lim.observar(resp)
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, o.maxCorpo))
-	return resposta{status: resp.StatusCode, tam: len(b),
+	return resposta{status: resp.StatusCode, tam: len(b), corpo: b,
 		soma: fmt.Sprintf("%x", sha256.Sum256(b))[:16]}, true
 }
 
@@ -531,6 +636,21 @@ func comandoDeRepro(o opcoes) string {
 	}
 	for _, h := range o.como {
 		b.WriteString(" -como " + citar(h))
+	}
+	if o.emitir != "" {
+		b.WriteString(" -emitir " + citar(o.emitir) + " -emitir-m " + citar(o.emitirMetodo))
+		if o.emitirCorpo != "" {
+			b.WriteString(" -emitir-d " + citar(o.emitirCorpo))
+		}
+		if o.campo != "" {
+			b.WriteString(" -campo " + citar(o.campo))
+		}
+	}
+	if o.apos != "" {
+		b.WriteString(" -apos-revogacao " + citar(o.apos))
+	}
+	if o.marca != "" {
+		b.WriteString(" -marca " + citar(o.marca))
 	}
 	if o.seu != "" {
 		b.WriteString(" -seu " + citar(o.seu))

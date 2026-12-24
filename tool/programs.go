@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"cangaceiro/broker"
+	"cangaceiro/safeenv"
 	"cangaceiro/sandbox"
 )
 
@@ -200,7 +201,7 @@ func (t *ProgramRun) Run(ctx context.Context, raw json.RawMessage) (string, erro
 	} else {
 		cmd := exec.CommandContext(cctx, "bash", "-c", shell)
 		cmd.Dir = t.WorkDir
-		cmd.Env = append(os.Environ(), t.Env...)
+		cmd.Env = safeenv.With(t.Env)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error {
 			if cmd.Process != nil {

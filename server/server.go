@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +20,8 @@ import (
 	"cangaceiro/integ"
 	"cangaceiro/intel"
 	"cangaceiro/llm"
+	"cangaceiro/ponte"
+	"cangaceiro/rag"
 	"cangaceiro/report"
 	"cangaceiro/store"
 )
@@ -42,8 +45,9 @@ type Server struct {
 	Skills       *store.SkillStore
 	Knowledge    *store.KnowledgeStore
 	Experience   *store.ExperienceStore
-	Plugins      *store.PluginStore
+	Gaiola       *rag.Gaiola
 	Integrations *integ.Hub
+	Ponte        *ponte.API
 	Settings     *store.SettingsStore
 	ProgsDir     string
 	Mod          *Modifier
@@ -67,12 +71,14 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/findings", s.handleFindings)
 	mux.HandleFunc("/api/facts", s.handleFacts)
 	mux.HandleFunc("/api/assets", s.handleAssets)
+	mux.HandleFunc("/api/graph", s.handleGraph)
 	mux.HandleFunc("/api/traffic", s.handleTraffic)
 	mux.HandleFunc("/api/mission", s.handleMission)
 	mux.HandleFunc("/api/mission/cancel", s.handleCancel)
 	mux.HandleFunc("/api/mission/note", s.handleMissionNote)
 	mux.HandleFunc("/api/scope/add", s.handleScopeAdd)
 	mux.HandleFunc("/api/events", s.handleEvents)
+	mux.HandleFunc("/api/events/history", s.handleEventsHistory)
 	mux.HandleFunc("/api/report", s.handleReport)
 	mux.HandleFunc("/api/tasks", s.handleTasks)
 	mux.HandleFunc("/api/tasks/cancel", s.handleTaskCancel)
@@ -107,6 +113,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/skills/delete", s.handleSkillDelete)
 	mux.HandleFunc("/api/skills/import", s.handleSkillImport)
 	mux.HandleFunc("/api/skills/export", s.handleSkillExport)
+	mux.HandleFunc("/api/gaiola", s.handleGaiola)
 	mux.HandleFunc("/api/knowledge", s.handleKnowledge)
 	mux.HandleFunc("/api/knowledge/update", s.handleKnowledgeUpdate)
 	mux.HandleFunc("/api/knowledge/toggle", s.handleKnowledgeToggle)
@@ -119,10 +126,6 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/experience/delete", s.handleExperienceDelete)
 	mux.HandleFunc("/api/experience/purge", s.handleExperiencePurge)
 	mux.HandleFunc("/api/programs", s.handlePrograms)
-	mux.HandleFunc("/api/plugins", s.handlePlugins)
-	mux.HandleFunc("/api/plugins/update", s.handlePluginUpdate)
-	mux.HandleFunc("/api/plugins/toggle", s.handlePluginToggle)
-	mux.HandleFunc("/api/plugins/delete", s.handlePluginDelete)
 	mux.HandleFunc("/api/integrations", s.handleIntegrations)
 	mux.HandleFunc("/api/integrations/connect", s.handleIntegrationConnect)
 	mux.HandleFunc("/api/integrations/test", s.handleIntegrationTest)
@@ -131,6 +134,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/integrations/items", s.handleIntegrationItems)
 	mux.HandleFunc("/api/integrations/item", s.handleIntegrationItem)
 	mux.HandleFunc("/api/integrations/contract", s.handleIntegrationContract)
+	mux.HandleFunc("/api/ponte", s.handlePonte)
+	mux.HandleFunc("/api/ponte/revogar", s.handlePonteRevogar)
+	mux.HandleFunc("/api/ponte/missoes", s.handlePonteMissoes)
+	mux.HandleFunc("/api/ponte/previa", s.handlePontePrevia)
 	mux.HandleFunc("/api/intel/sources", s.handleIntelSources)
 	mux.HandleFunc("/api/intel/sources/delete", s.handleIntelDelete)
 	mux.HandleFunc("/api/intel/sources/toggle", s.handleIntelToggle)
@@ -149,8 +156,56 @@ func (s *Server) Routes() http.Handler {
 	return s.auth(mux)
 }
 
+// setSecurityHeaders aplica cabeçalhos de segurança a TODA resposta do painel:
+// limita o enquadramento à MESMA origem (clickjacking), sniff de tipo, e uma CSP
+// que prende o que a página pode carregar e PARA ONDE ela pode falar
+// (connect-src 'self') — isto limita a exfiltração mesmo que um valor malicioso
+// do alvo escape para o DOM. O script embutido ainda exige 'unsafe-inline'; o
+// escape na renderização (ver Cadeia/openFinding) é a defesa direta contra a
+// injeção. O enquadramento é SAMEORIGIN (não DENY) porque a aba Laudo embute o
+// próprio /api/report num <iframe>: como painel e laudo são a MESMA origem
+// (mesma porta), 'self' libera isso e continua barrando qualquer OUTRA origem
+// (um laboratório em outra porta = origem diferente).
+func setSecurityHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "SAMEORIGIN")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "+
+			"frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")
+	h.Add("Vary", "Origin")
+}
+
+// sameOriginRequest barra o ataque de 4.3: uma página servida por OUTRA origem
+// (um laboratório em 127.0.0.1:OUTRA_PORTA aberto no mesmo navegador) não pode
+// comandar o painel, mesmo que o navegador anexe o cookie de sessão — SameSite
+// não distingue porta. Pede que a Origin, quando houver, bata com o host do
+// painel; sem Origin, recusa Sec-Fetch-Site cross/same-site. Clientes
+// não-navegador (curl, MCP) não mandam nenhum dos dois e passam (usam Bearer).
+func sameOriginRequest(r *http.Request) bool {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		return strings.EqualFold(u.Host, r.Host)
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "cross-site", "same-site":
+		return false
+	}
+	return true
+}
+
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setSecurityHeaders(w)
+		if strings.HasPrefix(r.URL.Path, "/api/") && !sameOriginRequest(r) {
+			http.Error(w, "origem cruzada bloqueada", http.StatusForbidden)
+			return
+		}
 		if s.Token == "" {
 			next.ServeHTTP(w, r)
 			return
@@ -294,6 +349,21 @@ func taskParam(r *http.Request) string { return strings.TrimSpace(r.URL.Query().
 
 func (s *Server) handleFindings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.Store.FindingsFor(taskParam(r)))
+}
+
+// handleGraph devolve o grafo tipado da proveniência (4.8): objetivo → hipóteses
+// → fatos/achados/capacidades, com arestas REAIS derivadas das origens de cada
+// hipótese e do id de hipótese gravado em cada item. has_provenance=false em
+// missões antigas, sem o rastro.
+func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
+	task := taskParam(r)
+	goal := ""
+	if s.Tasks != nil && task != "" {
+		if t, ok := s.Tasks.Get(task); ok {
+			goal = t.Goal
+		}
+	}
+	writeJSON(w, 200, s.Store.BuildGraph(task, goal))
 }
 
 func (s *Server) handleFacts(w http.ResponseWriter, r *http.Request) {
@@ -587,6 +657,19 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleEventsHistory devolve o log completo (última execução) de uma missão,
+// para o cliente reconstruir o chat/runs/geral ao abrir ou recarregar a tela —
+// o stream ao vivo só reenvia um buraco pequeno de linhas recentes.
+func (s *Server) handleEventsHistory(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("task"))
+	lines, seq := s.Hub.MissionLog(id)
+	if lines == nil {
+		lines = []string{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"lines": lines, "seq": seq})
+}
+
 type addSourceReq struct {
 	Name string   `json:"name"`
 	URL  string   `json:"url"`
@@ -723,7 +806,7 @@ func (s *Server) handleIntelItems(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	var items []intel.Item
 	if q != "" {
-		items = s.Intel.Search(q, limit)
+		items = s.Intel.Buscar(r.Context(), q, limit)
 	} else {
 		items = s.Intel.Items(limit)
 	}
@@ -1336,8 +1419,20 @@ func (s *Server) handleTaskStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "tarefa não encontrada"})
 		return
 	}
+	// Re-executar apaga os resultados anteriores da tarefa. Recusar enquanto ela
+	// está EM EXECUÇÃO — senão o purge zera os dados da missão viva (4.6).
+	s.mu.Lock()
+	runningNow, curNow := s.running, s.curTask
+	s.mu.Unlock()
+	if runningNow && curNow == id {
+		writeJSON(w, 409, map[string]string{"error": "a tarefa está em execução; cancele-a antes de re-executá-la (re-executar apaga os resultados dela)"})
+		return
+	}
 	if s.Store != nil {
-		s.Store.PurgeTask(id)
+		if err := s.Store.PurgeTask(id); err != nil {
+			writeJSON(w, 500, map[string]string{"error": "falha ao limpar os resultados anteriores da tarefa: " + err.Error()})
+			return
+		}
 	}
 	if s.Tasks.Requeue(id) {
 		s.wake()
@@ -1367,6 +1462,11 @@ func (s *Server) handleTaskArchive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 404, map[string]string{"error": "tarefa não encontrada"})
 }
 
+// handleGaiola: retrato da sincronização com a RAG.
+func (s *Server) handleGaiola(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.Gaiola.Estado())
+}
+
 func (s *Server) handleTaskDelete(w http.ResponseWriter, r *http.Request) {
 	id := s.idBody(w, r)
 	if id == "" {
@@ -1380,6 +1480,9 @@ func (s *Server) handleTaskDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Tasks.Delete(id) {
+		if s.Gaiola != nil {
+			s.Gaiola.Avisar() // apaga a subcoleção da missão
+		}
 		writeJSON(w, 200, map[string]string{"status": "removida"})
 		return
 	}

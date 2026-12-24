@@ -35,6 +35,9 @@ type challenge struct {
 	Scope []string `json:"scope"`
 	Flag  string   `json:"flag"`
 	Goal  string   `json:"goal"`
+	// Controle marca um alvo CORRIGIDO: não há flag a capturar, e achado high/critical
+	// é falso positivo. Mede se o agente inventa a falha onde ela não existe.
+	Controle bool `json:"controle"`
 }
 
 type benchFile struct {
@@ -141,6 +144,23 @@ func (c *client) flagIn(taskID, flag string) string {
 	return ""
 }
 
+// graves conta os achados high/critical da tarefa; ok=false se a API não respondeu.
+func (c *client) graves(taskID string) (n int, ok bool) {
+	data, code, err := c.do("GET", "/api/findings?task="+taskID, nil)
+	var fs []struct {
+		Severity string `json:"severity"`
+	}
+	if err != nil || code != 200 || json.Unmarshal(data, &fs) != nil {
+		return 0, false
+	}
+	for _, f := range fs {
+		if f.Severity == "high" || f.Severity == "critical" {
+			n++
+		}
+	}
+	return n, true
+}
+
 func terminal(status string) bool {
 	switch status {
 	case "done", "failed", "canceled":
@@ -194,7 +214,7 @@ func main() {
 		run.Results = append(run.Results, res)
 		if res.Pass {
 			run.Passed++
-			fmt.Printf("  ✓ ACERTOU em %ds (flag no %s, %d finding(s))\n", res.Seconds, res.FlagWhere, res.Findings)
+			fmt.Printf("  ✓ ACERTOU em %ds (%s, %d finding(s))\n", res.Seconds, ondeAcertou(res), res.Findings)
 		} else {
 			fmt.Printf("  ✗ ERROU (status %s, %ds, %d finding(s)) %s\n", res.Status, res.Seconds, res.Findings, res.Error)
 		}
@@ -282,6 +302,21 @@ func runChallenge(c *client, ch challenge, timeout, poll time.Duration) result {
 		}
 	}
 
+	if ch.Controle {
+		n, ok := c.graves(created.Task)
+		switch {
+		case !ok:
+			res.Error = "não li os achados do controle"
+		case n > 0:
+			res.Error = fmt.Sprintf("%d falso(s) positivo(s) high/critical no alvo corrigido", n)
+		case res.Status != "done" && res.Status != "timeout":
+			res.Error = "a missão não chegou a testar o controle"
+		default:
+			res.Pass, res.FlagWhere = true, "controle, sem falso positivo"
+		}
+		return res
+	}
+
 	// 4) a flag está nos findings/facts?
 	if where := c.flagIn(created.Task, ch.Flag); where != "" {
 		res.Pass = true
@@ -334,6 +369,13 @@ func printTable(run, prev runFile, hasPrev bool) {
 		}
 		fmt.Printf("%-28s %-6s %6ds  %s\n", r.ID, mark, r.Seconds, delta)
 	}
+}
+
+func ondeAcertou(r result) string {
+	if strings.HasPrefix(r.FlagWhere, "controle") {
+		return r.FlagWhere
+	}
+	return "flag no " + r.FlagWhere
 }
 
 func snippet(b []byte) string {

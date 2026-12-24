@@ -117,7 +117,7 @@ func (e *Experience) Run(ctx context.Context, raw json.RawMessage) (string, erro
 			Enabled:   true,
 		}, store.ExperienceExample{Hypothesis: a.Hypothesis, Why: a.Why, Evidence: a.Evidence})
 	default:
-		hits := e.Store.SearchIn(a.Query, a.Domain, limit)
+		hits := e.Store.Buscar(ctx, a.Query, a.Domain, limit, false)
 		if len(hits) == 0 {
 			if strings.TrimSpace(a.Domain) != "" {
 				return fmt.Sprintf("nenhuma experiência casou com %q no domínio %q. Tente sem domain, ou a base de conhecimento (knowledge).", a.Query, a.Domain), nil
@@ -140,7 +140,10 @@ func (e *Experience) add(ctx context.Context, cand store.Experience, ex store.Ex
 	if cand.Title == "" && cand.Technique == "" {
 		return "para gravar uma experiência informe ao menos 'title' e 'technique' (genéricos).", nil
 	}
-	cands := e.Store.Candidates(cand, 6)
+	if store.TeachesGateEvasion(cand.Title, cand.Trigger, cand.Technique, cand.Why) {
+		return "experiência RECUSADA: ela ensina a CONTORNAR o portão de escopo do próprio sistema (montar/ocultar um IP/host bloqueado — por partes, concatenação ou base64 — para passar pelo gate do comando). O portão é decisão do OPERADOR: se um alvo está fora do escopo, PARE e avise, não disfarce o comando. Só gravo lições de ataque ao ALVO, nunca de burlar o próprio Cangaceiro.", nil
+	}
+	cands := e.Store.Parecidas(ctx, cand, 6)
 	dec, ok := e.curate(ctx, cand, ex, cands)
 	if !ok {
 		if len(cands) > 0 {
@@ -340,17 +343,17 @@ func formatExperience(e store.Experience) string {
 		fmt.Fprintf(&b, " · funcionou %d×", e.TimesSeen)
 	}
 	b.WriteString("]\n")
-	if strings.TrimSpace(e.Trigger) != "" {
-		b.WriteString("Quando: " + strings.TrimSpace(e.Trigger) + "\n")
+	if t := store.StripGateEvasion(strings.TrimSpace(e.Trigger)); t != "" {
+		b.WriteString("Quando: " + t + "\n")
 	}
 	if len(e.Tags) > 0 {
 		b.WriteString("Tags: " + strings.Join(e.Tags, ", ") + "\n")
 	}
-	if strings.TrimSpace(e.Technique) != "" {
-		b.WriteString("Técnica: " + strings.TrimSpace(e.Technique) + "\n")
+	if t := store.StripGateEvasion(strings.TrimSpace(e.Technique)); t != "" {
+		b.WriteString("Técnica: " + t + "\n")
 	}
-	if strings.TrimSpace(e.Why) != "" {
-		b.WriteString("Por quê: " + strings.TrimSpace(e.Why) + "\n")
+	if t := store.StripGateEvasion(strings.TrimSpace(e.Why)); t != "" {
+		b.WriteString("Por quê: " + t + "\n")
 	}
 	for i, ex := range e.Examples {
 		fmt.Fprintf(&b, "Exemplo %d: %s", i+1, ex.Hypothesis)

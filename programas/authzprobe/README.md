@@ -85,6 +85,64 @@ A última **não é IDOR**, e chamá-la de IDOR seria inflar. Mas é metade do
 caminho: o alvo confirma *quais* objetos existem antes de negar o acesso, e com
 essa lista o próximo teste tem alvo.
 
+## Modo C — o recurso é aberto por um token de uso único
+
+Exportação e download costumam ser em dois passos: um endpoint autenticado **emite**
+um token (`jti`, `nonce`, `access_token`) e outro o **aceita** no lugar da sessão.
+Comparar identidades com o mesmo token não funciona: a requisição do dono o gasta, as
+outras são recusadas por isso, e o resultado parece controle de acesso.
+
+```bash
+authzprobe -u "https://api.alvo.lab/org/7/export?access_token={TOKEN}" \
+           -emitir https://api.alvo.lab/org/7/nonce -campo jti_uuid \
+           -dono "Authorization: Bearer A" -como "Authorization: Bearer B"
+```
+
+Cada requisição leva um token novo em `{TOKEN}` (em `-u`, `-d` ou `-H`), e cada
+identidade percorre a cadeia inteira. O controle negativo é um token inventado com a
+mesma forma do verdadeiro.
+
+Sem `-emitir`, o modo A agora repete a requisição do dono antes de concluir uma
+negativa. Se a resposta mudar, ele para e diz que o recurso parece de uso único.
+
+## Modo D — o token sobrevive à revogação?
+
+O que foi emitido **antes** de perder o acesso ainda vale **depois**? São duas execuções,
+com a revogação no meio:
+
+```bash
+# fase 1, ainda com acesso: emite e guarda tokens SEM usar
+authzprobe -u "...?access_token={TOKEN}" -emitir ... -campo jti_uuid \
+           -como "Authorization: Bearer MEMBRO" -dono "Authorization: Bearer DONO" \
+           -guardar tokens.json
+
+# tire o acesso do MEMBRO e crie um dado novo com um texto só seu
+
+# fase 2: o mesmo comando, trocando -guardar por -apos-revogacao e somando -marca
+authzprobe -u "...?access_token={TOKEN}" -emitir ... -campo jti_uuid \
+           -como "Authorization: Bearer MEMBRO" -dono "Authorization: Bearer DONO" \
+           -apos-revogacao tokens.json -marca "texto do dado novo"
+```
+
+`-u` e `-emitir` se repetem de propósito e têm de ser os da fase 1: o portão de escopo do
+Cangaceiro só lê a linha de comando, então o alvo não pode vir escondido no arquivo.
+
+| controle da fase 2 | o que ele impede |
+|---|---|
+| a emissão com `-como` tem de ser recusada | concluir sem a revogação ter acontecido |
+| um token inventado tem de ser recusado | acusar um recurso que ignora o token |
+| o token do `-dono`, da mesma hora, tem de abrir | confundir expiração com revogação |
+| `-marca` aparece na resposta | chamar retrato antigo de acesso continuado |
+
+Faltou um controle, o resultado é **inconclusivo**, com o motivo. `autorizacao-obsoleta`
+sai `high` com a `-marca` na resposta e `med` sem ela.
+
+Se o token só abre com a sessão de quem o emitiu (o nonce do WordPress é assim), a fase 1
+percebe e a fase 2 usa a sessão de `-como`.
+
+`tokens.json` guarda tokens **vivos**: nasce `0600`, não é sobrescrito e deve ser apagado
+no fim. As credenciais não vão para ele. Revogue só conta de teste.
+
 ## Só lê
 
 `-m` aceita `GET`, `HEAD`, `OPTIONS` e `POST`. `PUT`, `PATCH` e `DELETE` são
@@ -111,6 +169,7 @@ outro lado. E resposta freada não conta como recusa — o `end` do NDJSON leva
 - **Não escreve.** Ver acima.
 - **Não conclui nada quando o oráculo é inconclusivo** — ela para e diz por quê,
   em vez de produzir achado a partir de uma medição que não distingue nada.
+- **Não revoga o acesso.** Quem tira a conta da organização é você, entre as duas fases.
 - **Não generaliza de um endpoint para a aplicação.** Controle de acesso se
   quebra por endpoint: um `/api/nota/1043` protegido convive com um
   `/api/nota/1043/pdf` aberto, e a ferramenta diz isso ao terminar sem achado.
@@ -119,7 +178,7 @@ outro lado. E resposta freada não conta como recusa — o `end` do NDJSON leva
 
 Segue o [`../EVENTOS.md`](../EVENTOS.md): `begin`, `finding`
 (`idor-confirmada` high, `idor-candidata` med, `acesso-sem-autenticacao` crit,
-`id-enumeravel` low), `log` (oráculo inconclusivo) e `end` — com `rate_limited`
+`id-enumeravel` low, `token-ao-portador` low, `autorizacao-obsoleta` high ou med), `log` (oráculo inconclusivo) e `end` — com `rate_limited`
 quando o alvo freou.
 
 ## Verificação
@@ -137,3 +196,7 @@ recurso público faz a varredura parar em vez de reportar; o modo B distingue
 no alvo vazado, casa a nota de terceiro com o controle **e** verifica que o corpo
 é diferente do próprio recurso — que é o que separa dado de terceiro de template
 genérico.
+
+Os modos C e D rodam contra um alvo de emissão e download nas versões vulnerável,
+corrigida, presa à sessão e com token expirado. Fora do `go test`, foram conferidos no
+laboratório `ctf-labs/token-revogado`: acusa no alvo vulnerável e não acusa no corrigido.

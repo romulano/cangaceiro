@@ -30,7 +30,7 @@ func (t *RecordCapability) Schema() json.RawMessage {
 "precond":{"type":"string","description":"Pré-condições para reusar (sessão, token, janela de tempo, ordem)."}
 },"required":["summary"]}`)
 }
-func (t *RecordCapability) Run(_ context.Context, raw json.RawMessage) (string, error) {
+func (t *RecordCapability) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	var c struct {
 		Kind    string `json:"kind"`
 		Target  string `json:"target"`
@@ -54,7 +54,7 @@ func (t *RecordCapability) Run(_ context.Context, raw json.RawMessage) (string, 
 		}
 	}
 	id := t.Store.SaveCapability(store.Capability{
-		Kind: kind, Target: c.Target, Summary: summary, PoC: c.PoC, Precond: c.Precond,
+		Kind: kind, Target: c.Target, Summary: summary, PoC: c.PoC, Precond: c.Precond, Hyp: store.HypFrom(ctx),
 	})
 	return fmt.Sprintf("capacidade #%d registrada: [%s] %s", id, kind, summary), nil
 }

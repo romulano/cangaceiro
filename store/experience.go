@@ -50,6 +50,7 @@ type ExperienceStore struct {
 	mu    sync.Mutex
 	db    *sql.DB
 	items []*Experience
+	rag   Rag
 }
 
 const experienceCols = `id, title, category, tags, trigger_text, technique, why, source, severity, times_seen, enabled, created, updated`
@@ -136,6 +137,10 @@ func writeExperience(tx *sql.Tx, e *Experience) error {
 }
 
 func (es *ExperienceStore) persist(e *Experience) {
+	if es.rag != nil {
+		es.rag.Anotar(RagExperiencia+":"+e.ID, e)
+		return
+	}
 	tx, err := es.db.Begin()
 	if err != nil {
 		logDBErr("gravar experiência "+e.ID, err)
@@ -150,6 +155,12 @@ func (es *ExperienceStore) persist(e *Experience) {
 }
 
 func (es *ExperienceStore) remove(ids ...string) {
+	if es.rag != nil {
+		for _, id := range ids {
+			es.rag.Anotar(RagExperiencia+":"+id, nil)
+		}
+		return
+	}
 	tx, err := es.db.Begin()
 	if err != nil {
 		logDBErr("apagar experiência", err)

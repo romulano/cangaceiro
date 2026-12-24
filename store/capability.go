@@ -20,6 +20,7 @@ type Capability struct {
 	Summary string `json:"summary"`           // o que a capacidade permite, em 1 frase
 	PoC     string `json:"poc,omitempty"`     // a prova/payload que FUNCIONA (reutilizável)
 	Precond string `json:"precond,omitempty"` // pré-condições para reusar (sessão, token, janela)
+	Hyp     string `json:"hyp,omitempty"`     // id da hipótese que gerou esta capacidade (proveniência 4.8)
 }
 
 // SaveCapability grava uma capacidade confirmada, deduplicando por tarefa+kind+target+resumo.
@@ -70,30 +71,34 @@ func (s *Store) CapabilitiesFor(task string) []Capability {
 // texto não parece uma primitiva de ATAQUE encadeável (ex.: recon, config, cabeçalho).
 func ClassifyCapabilityKind(text string) string {
 	t := strings.ToLower(text)
+	// Siglas curtas (prefixo "=") casam por PALAVRA INTEIRA: senão "resources"
+	// contém "rce", "servidor" contém "idor" e "selfie" contém "lfi" — 33 dos 159
+	// achados mudavam de classe por casamento de pedaço (4.4). Frases e prefixos
+	// legítimos ("deserial", "vaz", "remote code") seguem por substring.
 	switch {
-	case containsAny(t, "rce", "remote code", "execução de comando", "execucao de comando", "command injection", "command exec", "webshell", "shell remoto"):
+	case matchAny(t, "=rce", "remote code", "execução de comando", "execucao de comando", "command injection", "command exec", "webshell", "shell remoto"):
 		return "rce"
-	case containsAny(t, "sql injection", "sqli", "injeção sql", "injecao sql"):
+	case matchAny(t, "sql injection", "=sqli", "injeção sql", "injecao sql"):
 		return "sqli"
-	case containsAny(t, "xss", "cross-site scripting", "script no navegador", "executa js"):
+	case matchAny(t, "=xss", "cross-site scripting", "script no navegador", "executa js"):
 		return "xss"
-	case containsAny(t, "ssrf", "server-side request", "requisição interna", "requisicao interna"):
+	case matchAny(t, "=ssrf", "server-side request", "requisição interna", "requisicao interna"):
 		return "ssrf"
-	case containsAny(t, "lfi", "path traversal", "directory traversal", "leitura de arquivo", "arbitrary file read", "file read"):
+	case matchAny(t, "=lfi", "path traversal", "directory traversal", "leitura de arquivo", "arbitrary file read", "file read"):
 		return "lfi"
-	case containsAny(t, "upload", "arbitrary file write", "escrita de arquivo"):
+	case matchAny(t, "upload", "arbitrary file write", "escrita de arquivo"):
 		return "upload"
-	case containsAny(t, "idor", "bola", "bfla", "bypass de autor", "broken access", "mass assignment", "privilege escalation", "escalonamento de privil", "authz", "autorização quebrada", "autorizacao quebrada"):
+	case matchAny(t, "=idor", "=bola", "=bfla", "bypass de autor", "broken access", "mass assignment", "privilege escalation", "escalonamento de privil", "=authz", "autorização quebrada", "autorizacao quebrada"):
 		return "authz-bypass"
-	case containsAny(t, "jwt", "forja de token", "token forge", "segredo hmac", "assinatura", "sign", "chave secreta", "secret key", "secret_key"):
+	case matchAny(t, "=jwt", "forja de token", "token forge", "segredo hmac", "assinatura", "signature", "=sign", "chave secreta", "secret key", "secret_key"):
 		return "token-forge"
-	case containsAny(t, "deserial", "desserial"):
+	case matchAny(t, "deserial", "desserial"):
 		return "deserialization"
-	case containsAny(t, "ssti", "template injection"):
+	case matchAny(t, "=ssti", "template injection"):
 		return "rce"
-	case containsAny(t, "vaz", "leak", "exposed", "exposição", "exposicao", "dump", "extração de dados", "extracao de dados"):
+	case matchAny(t, "vaz", "=leak", "exposed", "exposição", "exposicao", "dump", "extração de dados", "extracao de dados"):
 		return "leak"
-	case containsAny(t, "auth bypass", "bypass de autenticação", "bypass de autenticacao", "login bypass"):
+	case matchAny(t, "auth bypass", "bypass de autenticação", "bypass de autenticacao", "login bypass"):
 		return "authz-bypass"
 	}
 	return ""
@@ -106,4 +111,45 @@ func containsAny(hay string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+// matchAny casa cada termo contra hay. Termo com prefixo "=" casa por PALAVRA
+// INTEIRA (fronteira de token); os demais, por substring (para frases e
+// prefixos de propósito como "deserial"/"vaz").
+func matchAny(hay string, terms ...string) bool {
+	for _, term := range terms {
+		if strings.HasPrefix(term, "=") {
+			if hasWord(hay, term[1:]) {
+				return true
+			}
+		} else if strings.Contains(hay, term) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasWord diz se term aparece em hay como palavra inteira. Fronteira = qualquer
+// byte que não seja [a-z0-9_] nem continuação de rune (>=0x80 conta como letra,
+// para não casar dentro de uma palavra acentuada).
+func hasWord(hay, term string) bool {
+	from := 0
+	for {
+		j := strings.Index(hay[from:], term)
+		if j < 0 {
+			return false
+		}
+		j += from
+		okBefore := j == 0 || !isWordByte(hay[j-1])
+		end := j + len(term)
+		okAfter := end >= len(hay) || !isWordByte(hay[end])
+		if okBefore && okAfter {
+			return true
+		}
+		from = j + 1
+	}
+}
+
+func isWordByte(b byte) bool {
+	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b >= 0x80
 }

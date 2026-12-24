@@ -1,6 +1,7 @@
 # Cangaceiro — guia de desenvolvimento
 
-Escrito do zero em Go puro (só biblioteca padrão). Fala com o LLM pelo formato
+Escrito do zero em Go, quase só biblioteca padrão — a única dependência externa é
+`modernc.org/sqlite` (SQLite em Go puro, sem C). Fala com o LLM pelo formato
 OpenAI (`/v1/chat/completions` com `tools`).
 
 ## Arquitetura
@@ -57,10 +58,40 @@ você (terminal/UI) ──▶ agente (laço ReAct) ──POST /v1/chat/completio
 - **store/** — persistência em arquivo JSONL: tráfego, fatos, ativos, achados, tarefas, perfis, plugins (arsenal externo).
 - **intel/** — base de inteligência de CVE/exploit alimentada por fontes RSS/Atom/JSON.
 - **netctl/** — saída de rede por proxy/VPN (falha fechado).
+- **rag/** — cliente e sincronização com a Gaiola (RAG).
 - **server/** — API REST + SSE + UI web embutida (`go:embed`), com auth por token.
 - **report/** — laudo determinístico (Markdown + HTML).
 - **programas/** — o arsenal: ferramentas independentes em Go que o agente executa.
 - **cmd/cangaceiro/** — binário principal (chat no terminal ou `-serve`).
+
+## Gaiola (o cérebro)
+
+O que serve para missões futuras vive **só** na **Gaiola**, um serviço à parte (`GAIOLA_URL`,
+`GAIOLA_TOKEN`). O que é de uma missão fica no cangaceiro. O pacote `rag/` cuida da ligação:
+
+| base | onde mora | na coleção `cangaceiro` | id |
+|---|---|---|---|
+| conhecimento | Gaiola | categoria `conhecimento` (+ `conhecimento:<domínio>`) | `conhecimento:<id>` |
+| experiência | Gaiola | categoria `experiencia` (+ `experiencia:<domínio>`) | `experiencia:<id>` |
+| inteligência (CVEs, exploits, avisos) | Gaiola | `intel-kev`, `intel-exploit`, `intel-aviso` | `intel:<hash>` |
+| fatos e achados | cangaceiro, com espelho de busca | subcoleção isolada `missao:<task_id>` | `fato:<task>:<n>`, `achado:<task>:<n>` |
+| tarefas, status, documentos, tráfego, ativos, capacidades | cangaceiro | não vai | |
+
+- No arranque (só na base padrão), o cangaceiro **confere, clona do git e sobe** o arauto e a Gaiola se faltarem
+  (`manageDeps` em [main.go](../cmd/cangaceiro/main.go); pacote [services/](../services/)). Idempotente; desliga com
+  `CANGACEIRO_MANAGE_DEPS=0`. O preparo pesado da Gaiola (build de imagens + modelo) só com `CANGACEIRO_DEPS_FULLSETUP=1`.
+- Ao subir, o cangaceiro lê a base da Gaiola para a memória. **Sem a Gaiola ele não abre** (espera 2 min).
+- O item completo fica em `metadados.registro` (guardado, não buscado). Item desligado vai para a
+  subcoleção `desativados`, que nenhuma busca na base enxerga.
+- Se a Gaiola cair com o cangaceiro no ar, a busca usa o que está em memória e as mudanças ficam em
+  `gaiola-pendente.jsonl`, reenviadas quando ela volta. Confirmadas, o arquivo é esvaziado.
+- Na primeira vez, a base local é migrada, conferida item a item e arquivada em `backup-pre-gaiola/`.
+  O documento `sistema:cerebro` marca que a migração terminou.
+- Excluir a tarefa apaga o espelho dela; arquivar mantém. A evidência bruta do achado não sai do cangaceiro.
+- Busca de inteligência com CVE-ID é só textual (exata); o resto é híbrida.
+- A missão da busca (`mission_search` e a recuperação automática) sai da tarefa em curso, nunca do LLM.
+- Só a base padrão (`data-tasks/`) usa a Gaiola; com `-data` de outra pasta, tudo é local.
+- Estado: `GET /api/gaiola`. **Backup do conhecimento = backup do Postgres da Gaiola.**
 
 ## Flags
 
@@ -75,6 +106,16 @@ ao lado do binário e depois na pasta atual — nunca cria outra por rodar de ou
 passe `-data <pasta>` (ela é criada se não existir). O caminho em uso aparece no início (`base de dados: ...`).
 
 Prioridade de configuração: variável de ambiente > `cangaceiro.json` (ou `CANGACEIRO_CONFIG`) > padrão do flag.
+
+Variáveis de ambiente além dos flags:
+
+- `CANGACEIRO_PROXY_SCOPE` — o que o proxy faz com tráfego fora do escopo: `monitor` (padrão; só marca o
+  registro com `off_scope`), `enforce` (bloqueia o que não for GET/HEAD/OPTIONS fora do alvo) ou `off`.
+- `CANGACEIRO_MANAGE_DEPS=0` — não conferir/subir arauto e Gaiola no arranque. `CANGACEIRO_DEPS_FULLSETUP=1` —
+  rodar o preparo pesado da Gaiola num clone novo. `CANGACEIRO_ARAUTO_DIR` / `CANGACEIRO_GAIOLA_DIR` — onde elas ficam
+  (padrão `../arauto`, `../gaiola`).
+- `ARAUTO_BASE_URL` (endpoint OpenAI, padrão `http://127.0.0.1:8765/v1`), `ARAUTO_TOKEN`, `GAIOLA_URL`, `GAIOLA_TOKEN`,
+  `CANGACEIRO_WEB_TOKEN`, `CANGACEIRO_SCOPE`, `CANGACEIRO_EXTRA_HEADERS` (cabeçalhos injetados em todo request, `Nome: valor` separados por `;;`).
 
 ## API
 
@@ -110,6 +151,10 @@ Para cada desafio ele cria a missão (`/api/mission` com `skip_rewrite`), confir
 procura a flag nos findings/facts e grava o resultado em `avaliacao/results/<stamp>.json` +
 `latest.json`. O resumo mostra acertos/total, tempo por desafio e a **regressão** vs. a rodada
 anterior (quem passou a acertar/errar, variação de tempo). Sai com código 2 se algum desafio errou.
+
+Um desafio com `"controle": true` aponta para um alvo **corrigido**: não há flag, e qualquer achado
+high/critical conta como erro (falso positivo). O par `desafio-06-*` usa isso; o laboratório dele fica
+em `ctf-labs/token-revogado` (`docker compose up -d --build`).
 
 ## Histórico de fases
 

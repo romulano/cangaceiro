@@ -514,6 +514,8 @@ entraram [`xssprobe`](xssprobe/), [`sstiprobe`](sstiprobe/),
 | `idor-candidata` | `med` | authzprobe | a URL | difere de um inexistente, mas sem controle positivo (ou com corpo idêntico ao do próprio recurso: template genérico, não dado de terceiro) |
 | `acesso-sem-autenticacao` | `crit` | authzprobe | a URL | recurso autenticado respondeu 2xx com corpo do mesmo porte sem credencial nenhuma |
 | `id-enumeravel` | `low` | authzprobe | a URL | a resposta distingue identificador que existe do que não existe (403 × 404). **Não é IDOR**: é a metade do caminho |
+| `token-ao-portador` | `low` | authzprobe | a URL | o token sozinho abre o recurso, sem sessão. Pode ser o desenho de um link assinado: o próximo passo é testar a revogação |
+| `autorizacao-obsoleta` | `high` ou `med` | authzprobe | a URL | token emitido antes da revogação ainda dá acesso, com a emissão já recusando a mesma identidade. `high` se a resposta traz dado criado depois da revogação |
 | `jwt-alg-none` | `crit` | jwtprobe | a URL | token sem assinatura aceito (`none`, `None`, `NONE`, `nOnE`) |
 | `jwt-sem-verificacao` | `crit` | jwtprobe | a URL | assinatura adulterada ou vazia aceita: a aplicação decodifica sem verificar |
 | `jwt-confusao-algoritmo` | `crit` | jwtprobe | a URL | RS256→HS256 assinado com a chave **pública** foi aceito |

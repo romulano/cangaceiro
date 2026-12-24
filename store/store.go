@@ -3,6 +3,8 @@ package store
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +28,7 @@ type Traffic struct {
 	RespBody    string            `json:"resp_body,omitempty"`
 	RespLen     int               `json:"resp_len"`
 	Truncated   bool              `json:"truncated,omitempty"`
+	OffScope    bool              `json:"off_scope,omitempty"`
 }
 
 type Asset struct {
@@ -48,6 +51,7 @@ type Fact struct {
 	Summary    string `json:"summary"`
 	Detail     string `json:"detail,omitempty"`
 	Confidence string `json:"confidence,omitempty"`
+	Hyp        string `json:"hyp,omitempty"` // id da hipótese que gerou este fato (proveniência 4.8)
 }
 
 type Finding struct {
@@ -59,12 +63,14 @@ type Finding struct {
 	Target   string `json:"target,omitempty"`
 	Detail   string `json:"detail,omitempty"`
 	Evidence string `json:"evidence,omitempty"`
+	Hyp      string `json:"hyp,omitempty"` // id da hipótese que provou este achado (proveniência 4.8)
 }
 
 type Store struct {
 	mu sync.Mutex
 
 	cur string
+	rag Rag
 
 	traffic  []Traffic
 	trafficF *os.File
@@ -86,13 +92,19 @@ type Store struct {
 	capabilities  []Capability
 	capabilitiesF *os.File
 	nextCapID     int64
+
+	// Proveniência (4.8): hipóteses despachadas na missão, append-only, última
+	// linha por id vence. hypByID aponta para o índice vigente em hypotheses.
+	hypotheses  []Hypothesis
+	hypByID     map[string]int
+	hypothesesF *os.File
 }
 
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	s := &Store{nextTID: 1, nextFID: 1, nextFactID: 1, nextAssetID: 1, nextCapID: 1, assetByKey: map[string]*Asset{}}
+	s := &Store{nextTID: 1, nextFID: 1, nextFactID: 1, nextAssetID: 1, nextCapID: 1, assetByKey: map[string]*Asset{}, hypByID: map[string]int{}}
 
 	if err := loadJSONL(filepath.Join(dir, "traffic.jsonl"), func(line []byte) {
 		var t Traffic
@@ -160,8 +172,25 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 
+	if err := loadJSONL(filepath.Join(dir, "hypotheses.jsonl"), func(line []byte) {
+		var h Hypothesis
+		if json.Unmarshal(line, &h) == nil && h.ID != "" {
+			if idx, ok := s.hypByID[h.ID]; ok {
+				s.hypotheses[idx] = h // última linha por id vence
+			} else {
+				s.hypotheses = append(s.hypotheses, h)
+				s.hypByID[h.ID] = len(s.hypotheses) - 1
+			}
+		}
+	}); err != nil {
+		return nil, err
+	}
+
 	var err error
 	if s.capabilitiesF, err = os.OpenFile(filepath.Join(dir, "capabilities.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
+		return nil, err
+	}
+	if s.hypothesesF, err = os.OpenFile(filepath.Join(dir, "hypotheses.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
 		return nil, err
 	}
 	if s.trafficF, err = os.OpenFile(filepath.Join(dir, "traffic.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
@@ -194,6 +223,9 @@ func (s *Store) Close() {
 	}
 	if s.assetsF != nil {
 		s.assetsF.Close()
+	}
+	if s.hypothesesF != nil {
+		s.hypothesesF.Close()
 	}
 }
 
@@ -282,6 +314,7 @@ func (s *Store) SaveFact(f Fact) int64 {
 	}
 	s.facts = append(s.facts, f)
 	appendJSON(s.factsF, f)
+	avisarRag(s.rag)
 	return f.ID
 }
 
@@ -316,9 +349,32 @@ func (s *Store) SaveTraffic(t Traffic) int64 {
 	return t.ID
 }
 
+// SeverityValues são os únicos níveis de severidade válidos de um achado.
+var SeverityValues = []string{"critical", "high", "medium", "low", "info"}
+
+// NormalizeSeverity reduz a severidade a um dos cinco valores válidos. A
+// severidade chegava como texto livre do modelo/alvo e a aba Cadeia a desenhava
+// sem escapar (4.3); normalizar na GRAVAÇÃO garante que nunca se guarde um rótulo
+// com HTML/script. Aliases comuns (pt/en) mapeiam; o que não casa cai em "info".
+func NormalizeSeverity(s string) string {
+	switch foldLowerASCII(strings.TrimSpace(s)) {
+	case "critical", "crit", "critico", "critica":
+		return "critical"
+	case "high", "alto", "alta", "severe", "grave":
+		return "high"
+	case "medium", "med", "moderate", "moderado", "medio", "media":
+		return "medium"
+	case "low", "baixo", "baixa", "minor":
+		return "low"
+	default:
+		return "info"
+	}
+}
+
 func (s *Store) SaveFinding(f Finding) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	f.Severity = NormalizeSeverity(f.Severity)
 	task := f.TaskID
 	if task == "" {
 		task = s.cur
@@ -336,6 +392,7 @@ func (s *Store) SaveFinding(f Finding) int64 {
 	}
 	s.findings = append(s.findings, f)
 	appendJSON(s.findingsF, f)
+	avisarRag(s.rag)
 	return f.ID
 }
 
@@ -539,9 +596,9 @@ func (s *Store) FindingsFor(task string) []Finding {
 	return out
 }
 
-func (s *Store) PurgeTask(task string) {
+func (s *Store) PurgeTask(task string) error {
 	if task == "" {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -553,7 +610,6 @@ func (s *Store) PurgeTask(task string) {
 		}
 	}
 	s.findings = nf
-	rewriteJSONL(s.findingsF, len(s.findings), func(i int) any { return s.findings[i] })
 
 	nfa := s.facts[:0]
 	for _, f := range s.facts {
@@ -562,7 +618,6 @@ func (s *Store) PurgeTask(task string) {
 		}
 	}
 	s.facts = nfa
-	rewriteJSONL(s.factsF, len(s.facts), func(i int) any { return s.facts[i] })
 
 	nt := s.traffic[:0]
 	for _, t := range s.traffic {
@@ -571,7 +626,6 @@ func (s *Store) PurgeTask(task string) {
 		}
 	}
 	s.traffic = nt
-	rewriteJSONL(s.trafficF, len(s.traffic), func(i int) any { return s.traffic[i] })
 
 	na := s.assets[:0]
 	for _, a := range s.assets {
@@ -582,7 +636,6 @@ func (s *Store) PurgeTask(task string) {
 		na = append(na, a)
 	}
 	s.assets = na
-	rewriteJSONL(s.assetsF, len(s.assets), func(i int) any { return *s.assets[i] })
 
 	nc := s.capabilities[:0]
 	for _, c := range s.capabilities {
@@ -591,7 +644,31 @@ func (s *Store) PurgeTask(task string) {
 		}
 	}
 	s.capabilities = nc
-	rewriteJSONL(s.capabilitiesF, len(s.capabilities), func(i int) any { return s.capabilities[i] })
+
+	nh := s.hypotheses[:0]
+	for _, h := range s.hypotheses {
+		if h.TaskID != task {
+			nh = append(nh, h)
+		}
+	}
+	s.hypotheses = nh
+	s.hypByID = make(map[string]int, len(s.hypotheses))
+	for i, h := range s.hypotheses {
+		s.hypByID[h.ID] = i
+	}
+
+	// Reescrita ATÔMICA de cada arquivo (temporário + rename): uma queda no meio
+	// não zera o arquivo das OUTRAS missões, e o erro é DEVOLVIDO, não engolido.
+	err := errors.Join(
+		rewriteJSONLAtomic(&s.findingsF, len(s.findings), func(i int) any { return s.findings[i] }),
+		rewriteJSONLAtomic(&s.factsF, len(s.facts), func(i int) any { return s.facts[i] }),
+		rewriteJSONLAtomic(&s.trafficF, len(s.traffic), func(i int) any { return s.traffic[i] }),
+		rewriteJSONLAtomic(&s.assetsF, len(s.assets), func(i int) any { return *s.assets[i] }),
+		rewriteJSONLAtomic(&s.capabilitiesF, len(s.capabilities), func(i int) any { return s.capabilities[i] }),
+		rewriteJSONLAtomic(&s.hypothesesF, len(s.hypotheses), func(i int) any { return s.hypotheses[i] }),
+	)
+	avisarRag(s.rag)
+	return err
 }
 
 func loadJSONL(path string, fn func([]byte)) error {
@@ -628,17 +705,64 @@ func appendJSON(f *os.File, v any) {
 	f.Write(append(b, '\n'))
 }
 
-func rewriteJSONL(f *os.File, n int, at func(int) any) {
+// rewriteJSONLAtomic reescreve o arquivo inteiro sem risco de perda: grava a
+// versão nova num temporário, dá fsync e só então RENOMEIA por cima do original
+// (troca atômica no mesmo sistema de arquivos). Uma falha a meio caminho deixa o
+// original intacto — o pior caso é a operação não surtir efeito, nunca zerar o
+// arquivo das outras missões. Reabre o descritor para os appends seguintes e
+// DEVOLVE qualquer erro em vez de engoli-lo.
+func rewriteJSONLAtomic(fp **os.File, n int, at func(int) any) error {
+	f := *fp
 	if f == nil {
-		return
+		return nil
 	}
-	if err := f.Truncate(0); err != nil {
-		return
+	path := f.Name()
+	if path == "" {
+		return fmt.Errorf("arquivo sem caminho conhecido; reescrita abortada para não arriscar os dados")
 	}
-	f.Seek(0, 0)
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	fail := func(e error) error {
+		tmp.Close()
+		os.Remove(tmpName)
+		return e
+	}
+	w := bufio.NewWriter(tmp)
 	for i := 0; i < n; i++ {
-		if b, err := json.Marshal(at(i)); err == nil {
-			f.Write(append(b, '\n'))
+		b, err := json.Marshal(at(i))
+		if err != nil {
+			return fail(err)
+		}
+		if _, err := w.Write(append(b, '\n')); err != nil {
+			return fail(err)
 		}
 	}
+	if err := w.Flush(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	// Fecha o descritor antigo antes de substituir o inode, e reabre em seguida.
+	f.Close()
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		if nf, e2 := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); e2 == nil {
+			*fp = nf
+		}
+		return err
+	}
+	nf, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	*fp = nf
+	return nil
 }

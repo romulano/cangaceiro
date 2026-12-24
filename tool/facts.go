@@ -25,7 +25,7 @@ func (t *RecordFact) Schema() json.RawMessage {
 "confidence":{"type":"string","description":"observed (vi diretamente) | inferred (deduzi do comportamento)."}
 },"required":["summary"]}`)
 }
-func (t *RecordFact) Run(_ context.Context, raw json.RawMessage) (string, error) {
+func (t *RecordFact) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	var f struct {
 		Target      string `json:"target"`
 		Summary     string `json:"summary"`
@@ -57,7 +57,7 @@ func (t *RecordFact) Run(_ context.Context, raw json.RawMessage) (string, error)
 	if summary == "" {
 		return "", fmt.Errorf("summary (ou detail) é obrigatório")
 	}
-	id := t.Store.SaveFact(store.Fact{Target: f.Target, Summary: summary, Detail: f.Detail, Confidence: f.Confidence})
+	id := t.Store.SaveFact(store.Fact{Target: f.Target, Summary: summary, Detail: f.Detail, Confidence: f.Confidence, Hyp: store.HypFrom(ctx)})
 	return fmt.Sprintf("fato #%d registrado", id), nil
 }
 

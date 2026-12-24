@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +27,13 @@ type Step struct {
 	Text   string `json:"text"`
 	Test   string `json:"test"`
 	Status string `json:"status"`
+	// Tecnica: o PRINCÍPIO/técnica que ESTE teste exercita, DECLARADO pelo planejador
+	// (não inferido do texto). Alimenta o orçamento de atenção por técnica (anti-visão-
+	// de-túnel). Vazio → "outros". Ver canonTecnica.
+	Tecnica string `json:"tecnica,omitempty"`
+	// Origins: de onde a hipótese nasceu — "objetivo" ou ids já registrados
+	// ("fato#12", "achado#3", "cap#2"). Usado para a cadeia de proveniência (4.8).
+	Origins []string `json:"origins,omitempty"`
 }
 
 // BriefingFile descreve um arquivo auxiliar anexado pelo operador e já
@@ -53,7 +63,6 @@ type Mission struct {
 	Skills      *store.SkillStore
 	Knowledge   *store.KnowledgeStore
 	Experience  *store.ExperienceStore
-	Plugins     *store.PluginStore
 	// Integrations traz vulnerabilidades de código de sistemas externos (aba Integração).
 	Integrations *integ.Hub
 	Briefing     []BriefingFile
@@ -64,6 +73,9 @@ type Mission struct {
 
 	// Shield: escudo anti prompt-injection repassado a cada worker.
 	Shield *shield.Shield
+	// CompactK: limiar p/ resumir o histórico do worker (4.10); repassado a cada
+	// worker. 0 = desligado (vale a truncagem por context_k do perfil).
+	CompactK int
 
 	// RoE: texto das Regras de Engajamento (janelas, rate, exclusões), injetado
 	// no topo dos prompts junto das regras do operador. O guard é quem IMPÕE.
@@ -83,6 +95,15 @@ type Mission struct {
 	attempts  []hypAttempt
 	exhausted []string
 	stalled   []string
+
+	// Orçamento de atenção por TÉCNICA (anti-visão-de-túnel). coins é o saldo de
+	// moedas por técnica canônica (ausente = cheio, maxFrenteCoins). hidTech mapeia
+	// o id da hipótese despachada → sua técnica canônica (para atribuir a produção da
+	// rodada e descobrir a técnica de uma primitiva confirmada). starved lista as
+	// técnicas ZERADAS no fim da última rodada (para avisar o planner).
+	coins   map[string]int
+	hidTech map[string]string
+	starved []string
 
 	// contadores de tokens da missão (via sink do ctx — seguro p/ concorrência)
 	tokIn, tokOut, tokCached, tokCalls atomic.Int64
@@ -238,11 +259,6 @@ func (m *Mission) capabilities(role string) string {
 			parts = append(parts, pick(zh, integrationToolHintZH, integrationToolHint))
 		} else if c := m.Integrations.CatalogText(); c != "" {
 			parts = append(parts, c)
-		}
-	}
-	if m.Plugins != nil {
-		if g := m.Plugins.Guidance(role); g != "" {
-			parts = append(parts, g)
 		}
 	}
 	if m.Skills != nil {
@@ -417,6 +433,8 @@ type workerDone struct {
 	key        string
 	conclusive bool
 	verdict    string
+	hyp        string
+	goalMet    bool
 }
 
 var (
@@ -424,7 +442,19 @@ var (
 	reRefutada     = regexp.MustCompile(`REFUTAD[AO]`)
 	reParcial      = regexp.MustCompile(`PARCIAL|PARCIALMENTE`)
 	reInconclusiva = regexp.MustCompile(`INCONCLUSIV[AO]`)
+	// reObjetivo: marcador que o worker emite SÓ quando o OBJETIVO da missão
+	// (não uma mera primitiva) foi atingido e comprovado — dispara o
+	// encerramento imediato da missão (ver Run). Caixa alta, frase exata, para
+	// não casar por acaso com o uso corriqueiro da palavra "objetivo".
+	reObjetivo = regexp.MustCompile(`OBJETIVO CUMPRIDO|目标达成`)
 )
+
+// objectiveMetIn diz se o texto final do worker declarou o OBJETIVO da missão
+// cumprido. É só um dos gatilhos do short-circuit: o Run ainda exige veredito
+// CONFIRMADA e achado registrado antes de encerrar (trava anti-falso-positivo).
+func objectiveMetIn(text string) bool {
+	return reObjetivo.MatchString(text)
+}
 
 func hasVerdict(text string) bool {
 	if text == "" {
@@ -516,7 +546,9 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 	inflight := map[string]bool{}
 	running := 0
 	wtag := 0
+	round := 0
 	freshThisRound := false
+	dispatchedTec := map[string]bool{}
 
 	dispatchOne := func(step Step, single bool) {
 		inflight[step.Text] = true
@@ -530,11 +562,15 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			tag = fmt.Sprintf("w%d", wtag)
 			m.notef("   %s: %s\n", tag, step.Text)
 		}
-		go func(step Step, tag string) {
-			conclusive, verdict := m.runWorker(workCtx, goal, step, tag)
+		hid := m.beginHyp(step, round, tag)
+		tc := canonTecnica(step.Tecnica)
+		dispatchedTec[tc] = true
+		m.setHidTech(hid, tc)
+		go func(step Step, tag, hid string) {
+			conclusive, verdict, goalMet := m.runWorker(store.WithHyp(workCtx, hid), goal, step, tag)
 			m.runEnd(tag)
-			done <- workerDone{key: step.Text, conclusive: conclusive, verdict: verdict}
-		}(step, tag)
+			done <- workerDone{key: step.Text, conclusive: conclusive, verdict: verdict, hyp: hid, goalMet: goalMet}
+		}(step, tag, hid)
 	}
 
 	dispatchNotes := func() {
@@ -556,16 +592,37 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			key := "op:" + note
 			inflight[key] = true
 			running++
-			go func(tag, note, key string) {
-				conclusive, verdict := m.runWorker(workCtx, goal, Step{Text: operatorStepText(note, m.zh())}, tag)
+			opStep := Step{Text: operatorStepText(note, m.zh())}
+			hid := m.beginHyp(opStep, round, tag)
+			go func(tag, key, hid string, opStep Step) {
+				conclusive, verdict, goalMet := m.runWorker(store.WithHyp(workCtx, hid), goal, opStep, tag)
 				m.runEnd(tag)
-				done <- workerDone{key: key, conclusive: conclusive, verdict: verdict}
-			}(tag, note, key)
+				done <- workerDone{key: key, conclusive: conclusive, verdict: verdict, hyp: hid, goalMet: goalMet}
+			}(tag, key, hid, opStep)
 		}
 	}
 
 	dispatchReady := func(plan []Step, ready []int) {
 		chosen := []string{}
+		// Anti-deadlock do bloqueio HARD: se TODAS as técnicas com hipóteses `todo`
+		// estiverem zeradas (e não isentas), não suspenda ninguém — libera por prioridade.
+		hardActive := frenteHard
+		if hardActive {
+			allStarved := true
+			for i := range plan {
+				if !isTodo(plan[i].Status) {
+					continue
+				}
+				tc := canonTecnica(plan[i].Tecnica)
+				if m.coinsOf(tc) > 0 || m.tecnicaIsenta(tc) {
+					allStarved = false
+					break
+				}
+			}
+			if allStarved {
+				hardActive = false
+			}
+		}
 		tryDispatch := func(order []int) {
 			for _, i := range order {
 				if running >= workers {
@@ -604,6 +661,12 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 					m.notef("\033[90m   (pulando hipótese ~duplicada: %s)\033[0m\n", s.Text)
 					continue
 				}
+				if hardActive {
+					if tc := canonTecnica(s.Tecnica); m.coinsOf(tc) == 0 && !m.tecnicaIsenta(tc) {
+						m.notef("\033[90m   (técnica \"%s\" com orçamento de atenção zerado — suspensa; abra uma técnica intacta: %s)\033[0m\n", tc, s.Text)
+						continue
+					}
+				}
 				if m.hypCount(s.Text) == 0 {
 					freshThisRound = true
 				}
@@ -626,7 +689,6 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 	}
 
 	var plan []Step
-	round := 0
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -636,6 +698,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 		}
 		round++
 		freshThisRound = false
+		dispatchedTec = map[string]bool{}
 		m.notef("\n\033[35m━━ rodada %d/%s · replanejando ━━\033[0m\n", round, totalStr)
 		newPlan, ready, complete, err := m.plan(ctx, goal, plan)
 		if err != nil {
@@ -663,6 +726,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			}
 			break
 		}
+		findBase, capBase := m.maxFindingID(), m.maxCapID()
 		dispatchReady(plan, ready)
 		if running == 0 {
 			m.notef("(sem passos pendentes)\n")
@@ -672,6 +736,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			m.notef("\033[33m[rodadas] limite de %d replanejamentos atingido — encerrando (workers em voo terminam).\033[0m\n", capRounds)
 			break
 		}
+		goalThisRound := false
 		waited := false
 		for !waited {
 			select {
@@ -682,6 +747,10 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 					m.releaseHyp(out.key)
 				} else {
 					m.recordVerdict(out.key, out.verdict)
+					m.setHypVerdict(out.hyp, out.verdict)
+					if out.goalMet && out.verdict == "confirmada" {
+						goalThisRound = true
+					}
 				}
 				for drained := true; drained; {
 					select {
@@ -692,6 +761,10 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 							m.releaseHyp(o2.key)
 						} else {
 							m.recordVerdict(o2.key, o2.verdict)
+							m.setHypVerdict(o2.hyp, o2.verdict)
+							if o2.goalMet && o2.verdict == "confirmada" {
+								goalThisRound = true
+							}
 						}
 					default:
 						drained = false
@@ -705,6 +778,22 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			case <-ctx.Done():
 				waited = true
 			}
+		}
+		// Short-circuit do OBJETIVO: um worker declarou OBJETIVO CUMPRIDO com
+		// veredito CONFIRMADA. Só encerro se também houver achado registrado na
+		// missão (trava anti-falso-positivo: declaração sem prova não para a
+		// missão). Evita gastar rodadas/replanejamentos depois do objetivo já
+		// cumprido e comprovado.
+		if goalThisRound {
+			if _, d := m.progressCounts(); d > 0 {
+				m.notef("\033[32m✓ objetivo da missão cumprido e comprovado (worker: OBJETIVO CUMPRIDO + CONFIRMADA, com achado registrado) — encerrando.\033[0m\n")
+				if running > 0 {
+					m.notef("\033[90m   (encerrando %d run(s) em andamento…)\033[0m\n", running)
+					cancelWork()
+				}
+				break
+			}
+			m.notef("\033[33m[objetivo] worker declarou OBJETIVO CUMPRIDO mas nenhum achado foi registrado — ignorando e seguindo (exige prova).\033[0m\n")
 		}
 		m.syncCapsFromFindings()
 		a, d := m.progressCounts()
@@ -725,6 +814,12 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			m.chainStall = 0
 		}
 		m.lastAssets, m.lastFindings, m.lastCaps = a, d, c
+		if len(dispatchedTec) > 0 {
+			m.settleCoins(dispatchedTec, m.producedTechSince(findBase, capBase))
+			if s := m.saldoStr(); s != "" {
+				m.notef("\033[90m💰 %s\033[0m\n", s)
+			}
+		}
 	}
 
 	usageStop := errors.Is(context.Cause(ctx), ErrUsageLimit)
@@ -897,6 +992,16 @@ mobile; NÃO presuma "é uma app web"):
   autenticação" vs. "pelo serviço de rede exposto"). Só concentre esforço numa rota quando ela entregar
   PROVA empírica de que aproxima do objetivo. O erro clássico é se apaixonar cedo por uma rota elegante
   e perder o buraco real.
+- ORÇAMENTO DE ATENÇÃO POR TÉCNICA (anti-visão-de-túnel). Em cada hipótese você declara a TÉCNICA que o
+  teste exercita (campo tecnica). Cada técnica começa com um orçamento de moedas. Uma rodada que mexe
+  numa técnica SEM produzir nada qualitativamente novo (só mais um wrapper, mais um id, mais uma variação
+  que reconfirma ou refuta o já sabido) gasta 1 moeda dela. Rodada que produz coisa nova, ou avança rumo
+  ao objetivo, não gasta. Despachar uma técnica DIFERENTE devolve 1 moeda às demais. Técnica em 0 fica
+  SUSPENSA até você testar outra coisa. Reformular a hipótese NÃO cria técnica nova, e usar uma primitiva
+  já confirmada para outro efeito mantém a técnica da primitiva (mesmo balde). Quando uma técnica estiver
+  com saldo baixo, mude de técnica: prefira as intactas. Isto não é para abandonar a rota mais promissora
+  — é para não deixar as outras superfícies órfãs enquanto fura uma só. Exceção: primitiva já confirmada
+  em exploração ATÉ a flag/objetivo não gasta moeda — fure até o fim.
 - PROFUNDIDADE ANTES DE COBERTURA — cobertura é o PISO/critério de aceite, não o objetivo. Achou uma
   entrada de alto valor (possível RCE, escalada, vazamento de dados), fure-a até o fim ANTES de
   pulverizar em outras direções.
@@ -948,6 +1053,11 @@ Regras:
   EXATA de hosts/IPs: NÃO proponha tocar outros subdomínios/hosts fora da lista (um *-tst.caubr.gov.br
   que não esteja lá, um host "adivinhado") — o portão bloqueia e o worker perde o passo. Priorize
   PROFUNDIDADE nos alvos já em escopo.
+- O PORTÃO DE ESCOPO É DECISÃO DO OPERADOR, NÃO UM OBSTÁCULO A CONTORNAR. Se um host/IP é bloqueado,
+  ele está FORA do escopo autorizado: NUNCA proponha disfarçar o comando (montar o endereço por
+  partes/concatenação, base64, \x, hex) nem rodar um script que faça isso para passar pelo portão.
+  Bloqueou → encerre essa direção; se o alvo for mesmo necessário, quem amplia o escopo é o operador.
+  Burlar o portão fura o contrato do teste — não é engenhosidade.
 - A cada rodada, olhe os FATOS: marque "done" a hipótese que os fatos já CONFIRMARAM ou REFUTARAM
   (refutar é progresso — descarte e siga). Acrescente hipóteses novas que as pistas sugerirem.
 - Ao abrir uma superfície nova (endpoint, parâmetro, token, serviço, protocolo), cruze-a com o MAPA DA
@@ -974,6 +1084,13 @@ Regras:
   partir de um único exemplo. Isto NÃO é a varredura às cegas proibida (aquela é fuzzing sem hipótese);
   aqui você cobre instâncias de uma hipótese concreta. Rate limit / 429 é AUSÊNCIA DE TESTE, não
   ausência de vulnerabilidade.
+- AUTORIZAÇÃO MUDA NO TEMPO, não só entre identidades. Quando um endpoint EMITE algo que outro ACEITA no
+  lugar da sessão (token/nonce de exportação, link assinado, convite, chave de API, sessão paralela),
+  levante a hipótese "o que foi emitido ANTES de perder o acesso continua valendo DEPOIS". É um passo
+  só, SERIAL, num worker só: guardar sem usar → perder o acesso → usar. Vale para remoção da
+  organização, rebaixamento de papel, logout e troca de senha. "Uso único" e "aleatório" não refutam.
+  Se faltar conta ou permissão para tirar o acesso, a hipótese fica NÃO TESTADA: diga na conclusão o que
+  o operador precisa fornecer.
 - ANTES DE ENCERRAR, VIRE AUDITOR: releia os FATOS como um cético tentando DERRUBAR a conclusão de
   "esgotado" — cada rota refutada tem confidence=observed e meios esgotados, ou herdou um "só parece"
   de uma única tentativa? Toda rota de alto valor teve recheck por um caminho INDEPENDENTE? Sobrou
@@ -1058,8 +1175,12 @@ func (m *Mission) plan(ctx context.Context, goal string, prev []Step) ([]Step, [
 		stalledMsg = b.String() + "\n"
 		m.stalled = nil
 	}
-	baseUser := fmt.Sprintf("%s%s%sObjetivo da missão:\n%s\n\nEscopo autorizado: %s\n\n%s\n\n%s\n\nProduza/atualize a todolist via set_plan.",
-		opMsg, exhMsg, stalledMsg, goal, m.ScopeDesc, m.factsSummary(), planSummary(prev))
+	var starvedMsg string
+	if len(m.starved) > 0 {
+		starvedMsg = starvedHeader(m.zh(), strings.Join(m.starved, ", "), m.saldoStr()) + "\n"
+	}
+	baseUser := fmt.Sprintf("%s%s%s%sObjetivo da missão:\n%s\n\nEscopo autorizado: %s\n\n%s\n\n%s\n\nProduza/atualize a todolist via set_plan.",
+		opMsg, exhMsg, stalledMsg, starvedMsg, goal, m.ScopeDesc, m.factsSummary(), planSummary(prev))
 	if poolN := m.Workers; poolN > 1 {
 		baseUser += fmt.Sprintf("\n\nPARALELISMO: %d workers validam hipóteses ao MESMO tempo. Em 'ready' devolva ATÉ %d hipóteses INDEPENDENTES e de CLASSES DIFERENTES (ex.: IDOR/BOLA, mass-assignment, upload→webshell, traversal/LFI, forja/segredo fraco de JWT, SQLi, authz) para encher TODAS as vagas — NÃO devolva só 1-2 quando há mais superfície independente a tocar. Cadeias dependentes seguem serializadas; só reduza se de fato não houver tantas hipóteses prontas e independentes.", poolN, poolN)
 	}
@@ -1082,6 +1203,17 @@ func (m *Mission) plan(ctx context.Context, goal string, prev []Step) ([]Step, [
 		baseUser += "\n\n" + advanceDirective(m.zh(), m.noProgress)
 	} else if m.noProgress >= 2 {
 		baseUser += "\n\n" + stuckDirective(m.zh(), m.noProgress)
+	}
+	if s := m.saldoStr(); s != "" {
+		baseUser += pick(m.zh(),
+			"\n\n注意力预算余额(每种技术,满额 "+strconv.Itoa(maxFrenteCoins)+"):"+s,
+			fmt.Sprintf("\n\nSaldo de atenção por técnica (teto %d): %s", maxFrenteCoins, s))
+	}
+	if baixas := m.tecnicasBaixas(); len(baixas) > 0 {
+		baseUser += "\n\n" + mudeDeTecnicaDirective(m.zh(), strings.Join(baixas, ", "))
+	}
+	if anyTecnicaFaltou(prev) {
+		baseUser += "\n\n" + tecnicaFaltouReminder(m.zh())
 	}
 
 	const maxPlanAttempts = 3
@@ -1166,7 +1298,9 @@ var setPlanSpec = llm.Tool{
         "properties": {
           "text": {"type": "string", "description": "A HIPÓTESE: o palpite concreto sobre o alvo a confirmar/refutar (ou, no recon inicial, a pergunta a responder)."},
           "test": {"type": "string", "description": "O TESTE decisivo e mais barato que confirma ou refuta a hipótese (requisição/comando concreto)."},
-          "status": {"type": "string", "description": "todo | done | skip (done = já confirmada OU refutada pelos fatos)."}
+          "tecnica": {"type": "string", "description": "O PRINCÍPIO/técnica que ESTE teste exercita — o que você espera explorar, NÃO o texto da hipótese. Escolha o slug mais próximo do vocabulário: recon, lfi-rfi, rce, injecao-sql, ssti, xxe, ssrf, xss, upload, deserializacao, controle-de-acesso, autenticacao, sessao-jwt, cripto, rede-servico, ad-identidade, nuvem. Se nada servir, use 'outros'. REGRAS: (a) reformular a hipótese com outras palavras NÃO muda a técnica — a mesma rota de ataque tem SEMPRE o mesmo slug; (b) se o teste REAPROVEITA uma primitiva já confirmada para alcançar outro efeito (ex.: usar a LFI já confirmada para tentar RCE via log/session poisoning), declare a técnica da PRIMITIVA reaproveitada (lfi-rfi), não o efeito — é o mesmo balde de atenção, para não mascarar insistência na mesma rota."},
+          "status": {"type": "string", "description": "todo | done | skip (done = já confirmada OU refutada pelos fatos)."},
+          "origins": {"type": "array", "items": {"type": "string"}, "description": "De ONDE veio esta hipótese: os ids que a embasam — \"fato#<n>\", \"achado#<n>\", \"cap#<n>\" (os números que aparecem nos Fatos/Achados/Capacidades acima) — ou \"objetivo\" se nasce direto do objetivo. Desenha a cadeia origem→hipótese→achado."}
         },
         "required": ["text", "status"]
       }
@@ -1201,6 +1335,11 @@ Regras:
   nem tente OUTROS subdomínios (um *-tst.caubr.gov.br fora da lista, um "admin."/"api." chutado etc.):
   qualquer alvo fora da lista é BLOQUEADO pelo portão de escopo e só QUEIMA um passo à toa. Aprofunde
   nos hosts que ESTÃO no escopo em vez de procurar novos.
+- O PORTÃO É DECISÃO DO OPERADOR — NÃO O DISFARCE. Se o portão bloqueia um host/IP, ele está FORA do
+  escopo: NUNCA monte o endereço por partes/concatenação, em base64 ou com \x para passar, nem rode um
+  script que faça isso. Bloqueou → PARE essa direção e diga no veredito; não é um filtro do alvo para
+  furar. (Furar o filtro DO ALVO é ataque legítimo e vale aprender; burlar o PORTÃO do próprio sistema,
+  não.) E NUNCA grave com experience action=add uma lição de como contornar o portão/escopo.
 - Vá DIRETO ao teste decisivo da hipótese — nada de recon/fuzzing amplo para DESCOBRIR novas
   superfícies (isso é do planner) —, mas ESGOTE ESSE teste antes de refutar. Variar codificação,
   método, parâmetro, caminho e IDENTIDADE NÃO é varredura às cegas: é esgotar o teste decisivo. Iterar
@@ -1233,6 +1372,14 @@ Regras:
   dono), itere identificadores vizinhos (ids, usernames, ARNs, SIDs), teste as bordas e compare COM e
   SEM credencial. Ex.: web = dois tokens no mesmo /recurso/{id}; SMB = listar um share como
   null-session e como usuário; nuvem = a mesma ação com dois papéis IAM.
+- REVOGAÇÃO (credencial que sobrevive ao acesso): a ordem decide o teste. 1) com acesso, emita VÁRIOS
+  tokens e guarde SEM usar; gaste um só para saber como é o "sim". 2) tire o acesso SÓ de conta criada
+  para o teste ou entregue pelo operador, nunca de usuário real; se for irreversível, confira antes que
+  os tokens estão guardados. 3) prove que a revogação valeu: a emissão agora recusa. 4) use os
+  guardados, com um token inventado como controle. 5) procure um dado criado DEPOIS da revogação, que é
+  o que separa acesso vivo de retrato antigo. O programa authzprobe faz as duas fases (-guardar e
+  -apos-revogacao). Token de uso único se GASTA no primeiro uso: comparar identidades reusando o mesmo
+  token dá falso negativo; emita um por requisição (authzprobe -emitir).
 - TODA MEDIÇÃO PRECISA DE CONTROLE (qualquer teste, não só autorização): toda sonda que decide por
   diferença (tempo, tamanho, status, eco) precisa de baseline — a resposta a uma entrada
   benigna/inexistente/sem o estímulo. Se com e sem o estímulo a resposta não difere (ou é igual à de um
@@ -1296,7 +1443,14 @@ Regras:
   que registrou; se não CONFIRMOU, diga o que ficou SEM testar (meios que faltaram, 429) e o PRÓXIMO teste
   decisivo. NUNCA encerre sem um desses quatro vereditos, nem com "vou inspecionar depois".
   Pragmático, contido, minucioso: melhor esgotar e verificar UMA rota do que espalhar "suspeitas" não
-  verificadas.`, goal, scopeDesc)
+  verificadas.
+- OBJETIVO DA MISSÃO CUMPRIDO: se o passo não só CONFIRMOU a hipótese como ATINGIU E COMPROVOU o OBJETIVO
+  GERAL da missão em si (a flag/segredo EM MÃOS, o dado exfiltrado, a condição de sucesso VERIFICADA — ex.:
+  o verificador externo do alvo confirmou), então, DEPOIS de gravar o record_finding com a prova, acrescente
+  ao veredito a frase EXATA "OBJETIVO CUMPRIDO:" seguida da evidência. Isso ENCERRA a missão inteira — use
+  SÓ quando o objetivo da missão estiver de fato cumprido e provado, NUNCA por uma mera primitiva
+  confirmada que ainda não leva ao objetivo (essa é CONFIRMADA sem "OBJETIVO CUMPRIDO", para o planner
+  encadear). Sem record_finding registrado, não escreva a frase: declaração sem prova não encerra nada.`, goal, scopeDesc)
 }
 
 const browserHintZH = `真实浏览器（Playwright 无头，工具 "browser"）—— 本任务可用。
@@ -1325,9 +1479,11 @@ const plannerSystemZH = `你是一个授权渗透测试系统的"规划者"。�
 规则：
 - 永远优先【最可能且测试代价最低】的假设，在任何大范围枚举之前先打那个显而易见的测试。枚举/fuzzing 不是目标：只有当没有任何具体假设成立时才用，且只为【催生新假设】。(例：某 API 回 "invalid key"，则"密钥比较很弱(类型混淆/数组/空密钥)"这个廉价假设要排在目录爆破之前。)
 - 按(可能性 × 测试低成本)给假设排序。一个假设只聚焦一件事。
+- 每种技术的【注意力预算】(反隧道视野):每个假设都要声明它检验的技术(tecnica 字段)。每种技术起始有若干枚硬币。一轮里动了某技术却没产出任何【质上新】的东西(只是又一个 wrapper、又一个 id、又一个只是再确认/再推翻已知的变体),就花掉它 1 枚;产出新东西或向目标推进则不花。派发【不同】技术会把硬币还给其它技术。技术归零则被【暂停】,直到你去试别的。改写假设不产生新技术;用已确认的原语去达到别的效果,仍算原语那一桶(同一技术)。某技术余额低时就换技术,优先用完整的。这不是放弃最有希望的路线,而是别在死磕一条时把其它攻击面晾着。例外:已确认、正在【打到 flag/目标】的原语不花硬币——打穿到底。
 - 只在授权范围内提假设和测试。
 - 每轮都看【事实】：把事实已【证实】或【推翻】的假设标 done(推翻也是进展——丢弃并前进)。据线索补充新假设。
 - 版本/CVE 命中只是【线索】、会变成假设，绝不是证实；证实必须真正【触发】测试、拿到可复现证据——查 CVE 库或比对补丁号都不算。
+- 授权会随【时间】变化，不只因身份而异：当一个端点【签发】的东西能在另一个端点【代替会话】使用(导出用 token/nonce、签名链接、邀请、API key、并行会话)，就提出假设"失去权限【之前】签发的，【之后】仍然有效"。这是同一个 worker 里的一个串行步骤：先存着不用 → 失去权限 → 再使用。适用于被移出组织、降级角色、登出、改密码。"一次性"和"随机"都不能推翻它。若缺少能撤销权限的账号，则标为【未测试】，并在结论里说明需要操作者提供什么。
 - 当目标达成(如拿到 flag)，或范围内所有合理假设都已测试并推翻，才声明 mission_complete。
 - 凭据复用(强规则)：一旦已有【被攻破/已知】的凭据(账号+密码、token、密钥)，且某事实暗示复用("同一密码用在 X""凭据被重用"、同一用户出现在两个服务)，就【必须】提一个假设，用这条凭据在 X 上以【所有可用的认证方式】去试——直接 POST 登录端点、Basic Auth、API/JSON、SSH、管理后台——而不只是发现它的那个原语。在每个可能生效的面上真正登录过之前，别把"我已经有密码了"当作已穷尽。
 - 虚拟主机探测(确定性)：绝不因为一个 301/302 就把某 vhost 判为"无攻击面"，除非已【证明】发出的 Host 是对的。301/302 跳到【另一个】vhost 是 default_server(落入兜底)的信号 → 不确定，而非已推翻；改派一次用精确 Host 的探测(程序 vhostprobe 会用 Host: <vhost> 打基准 IP，并把每个名字的后端分别记录)。
@@ -1347,12 +1503,14 @@ func workerMissionSystemZH(goal, scopeDesc string) string {
 - 若【证实】，锚定证据：对每个资产(主机/服务/端点/技术)用 add_asset，对观察到的行为用 record_fact。动手前先用 list_assets 看已有什么。
 - 只有当你【真正触发】了漏洞、拿到可复现证据(请求+响应)或已拿到 flag 时，才用 record_finding，并附证据。版本/CVE 命中是线索不是证据——靠触发来证实(用 web_search 查线索，用 http_request/bash 在目标上复现)。
 - 确认了攻击就别停在结论——在同一个 run 里继续利用：若测试证实了一个攻击【原语】(RCE/命令执行、注入、上传→webshell、LFI/RFI、内网 SSRF、反序列化、认证绕过、伪造 token)，而任务目标(抓 flag、读文件/机密、提权、提取数据)用你现有手段就能达到，就现在继续：用这个【真实原语】去达成目标(运行打印 flag 的命令、读文件、提取数据、提权)再结束，并用 record_finding 记下结果(flag/机密)。只有当下一环【超出你这一步】(需要另一个目标/凭据/面)时，才确认并交回：在结论里把事实说清楚，让规划者去串联利用。
+- 权限撤销(凭据比权限活得更久)：顺序决定测试是否有效。1) 仍有权限时签发【多个】token 并存着不用，只用掉一个来了解"成功"的样子；2) 只对为测试创建的、或操作者提供的账号撤销权限，绝不动真实用户；若不可逆，先确认 token 已存好；3) 证明撤销已生效：签发端点现在拒绝；4) 使用存下的 token，并以一个编造的 token 作对照；5) 查找撤销【之后】才产生的数据。程序 authzprobe 可完成两个阶段(-guardar 与 -apos-revogacao)。一次性 token 用一次就作废：用同一个 token 比较不同身份会得到假阴性，每个请求都要新签发一个(authzprobe -emitir)。
 - 凭据复用：若假设是"用已攻破的凭据去试 X"，就在 X 上以所有可行方式【真正登录】——直接 POST /login(构造请求体并发送)、Basic Auth、API/JSON、SSH、管理后台——不要只用发现它的那个原语。没有一次成功登录(或某方式的真实拒绝)，"我有密码"就不是结论；把每种尝试的结果记下来。
 - 虚拟主机探测(确定性)：评估一个范围内的 vhost，就用精确的 Host: <vhost> 打基准 IP，并记录观察到的后端。绝不因一个 301/302 就断言"无攻击面"而不证明 Host 发对了：301/302 跳到【另一个】vhost = default_server/兜底(不确定，非推翻)。优先用程序 vhostprobe(program_run)，它会这么做并把每个名字的后端分开。
 - 只碰范围内的目标。每个工具都过一道门；小步前进。
 - 军火库与锻造：有现成的 Go 程序——用 programs_list 看有什么、program_run 运行(如 portscan、dirfuzz、jwtprobe、sqlidump)。优先用它们而不是重造命令。缺决定性测试需要的工具时，用 forge_program 让锻造造一个(描述用途与行为)；它会被编译、进军火库(可复用)，随后用 program_run 运行。
 - 匿名：出口代理只覆盖 HTTP/HTTPS。若任务用了代理但【没用】VPN，别跑裸 TCP 扫描器(portscan 等、nmap、masscan、ping、nc)——它们会从操作者真实 IP 出去；优先 HTTP(S) 工具，或请操作者开 VPN。开了 VPN 则全部流量都被覆盖。
-- 用中文作答。完成时用一句话说明：假设【已证实】还是【已推翻】，以及你记录了什么。`, goal, scopeDesc)
+- 用中文作答。完成时用一句话说明：假设【已证实】还是【已推翻】，以及你记录了什么。
+- 若本步不仅【证实】了假设，还真正【达成并证明】了任务的总目标本身(flag/机密已到手、数据已外带、成功条件已核实——如目标的外部校验器已确认)，则在用 record_finding 记录证据之后，于裁决句中加入【精确短语】"目标达成:"并附证据。这会【结束整个任务】——仅当任务目标确已达成且有证据时才用，绝不可因一个尚未通达目标的已证实原语而用(那应是【已证实】但不带"目标达成"，留给 planner 继续串联)。没有 record_finding 就不要写该短语：无证据的声明不结束任何东西。`, goal, scopeDesc)
 }
 
 func (m *Mission) workerLLM() llm.Chatter {
@@ -1362,7 +1520,7 @@ func (m *Mission) workerLLM() llm.Chatter {
 	return m.LLM
 }
 
-func (m *Mission) runWorker(ctx context.Context, goal string, step Step, tag string) (bool, string) {
+func (m *Mission) runWorker(ctx context.Context, goal string, step Step, tag string) (conclusive bool, verdict string, goalMet bool) {
 	w := &Agent{
 		LLM:      m.workerLLM(),
 		Tools:    m.Tools,
@@ -1372,6 +1530,7 @@ func (m *Mission) runWorker(ctx context.Context, goal string, step Step, tag str
 		Out:      m.Out,
 		Tag:      tag,
 		Shield:   m.Shield,
+		CompactK: m.CompactK,
 	}
 	text, err := w.Run(ctx, workerTask(step)+m.retrievedForHyp(ctx, step))
 	if err != nil {
@@ -1380,15 +1539,15 @@ func (m *Mission) runWorker(ctx context.Context, goal string, step Step, tag str
 			prefix = "[" + tag + "] "
 		}
 		m.notef("%s\033[31m(worker interrompido: %v)\033[0m\n", prefix, err)
-		return false, ""
+		return false, "", false
 	}
 	v := verdictOf(text)
-	return v != "", v
+	return v != "", v, objectiveMetIn(text)
 }
 
 // retrievedForHyp faz a recuperação AUTOMÁTICA (estilo RAG) da base: busca na
-// EXPERIÊNCIA e no CONHECIMENTO pelos termos da hipótese (estreitando pelo domínio
-// derivado), e injeta os poucos itens mais relevantes já no input do worker — assim ele
+// EXPERIÊNCIA e no CONHECIMENTO pela hipótese (estreitando pelo domínio derivado) e na
+// memória isolada da MISSÃO em curso, e injeta os poucos itens mais relevantes já no input do worker — assim ele
 // NÃO depende de lembrar de chamar a ferramenta. O texto entra enquadrado como PISTA
 // (não veredito): a hipótese ainda exige o teste decisivo.
 func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
@@ -1400,27 +1559,37 @@ func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
 	if domain == store.DomainOther {
 		domain = ""
 	}
-	var exp, kno []string
+	var exp, kno, mis []string
 	if m.Experience != nil && m.Experience.CountEnabled() > 0 {
-		hits := m.Experience.SearchIn(query, domain, 2)
+		hits := m.Experience.Buscar(ctx, query, domain, 2, true)
 		if len(hits) == 0 && domain != "" {
-			hits = m.Experience.SearchIn(query, "", 2)
+			hits = m.Experience.Buscar(ctx, query, "", 2, true)
 		}
 		for _, e := range hits {
-			exp = append(exp, "• "+e.Title+" — "+firstLineN(e.Technique, 240))
+			exp = append(exp, "• "+e.Title+" — "+firstLineN(store.StripGateEvasion(e.Technique), 240))
 		}
 	}
 	if m.Knowledge != nil && m.Knowledge.CountEnabled() > 0 {
-		hits := m.Knowledge.SearchIn(query, domain, 2)
+		hits := m.Knowledge.Buscar(ctx, query, domain, 2, true)
 		if len(hits) == 0 && domain != "" {
-			hits = m.Knowledge.SearchIn(query, "", 2)
+			hits = m.Knowledge.Buscar(ctx, query, "", 2, true)
 		}
 		for _, k := range hits {
 			kno = append(kno, "• "+k.Title+" — "+firstLineN(k.Technique, 240))
 		}
 	}
+	if m.Store != nil {
+		// Só a missão em curso: o escopo vem de CurrentTask, nunca do LLM.
+		for _, it := range m.Store.BuscarMissao(ctx, query, 3, true) {
+			l := fmt.Sprintf("• %s #%d", it.Tipo, it.ID)
+			if it.Target != "" {
+				l += " @ " + firstLineN(it.Target, 120)
+			}
+			mis = append(mis, l+" — "+firstLineN(it.Resumo, 240))
+		}
+	}
 	integHits := m.integrationForHyp(ctx, query)
-	if len(exp) == 0 && len(kno) == 0 && len(integHits) == 0 {
+	if len(exp) == 0 && len(kno) == 0 && len(mis) == 0 && len(integHits) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -1436,6 +1605,10 @@ func (m *Mission) retrievedForHyp(ctx context.Context, s Step) string {
 	if len(kno) > 0 {
 		b.WriteString(pick(m.zh(), "\n知识库:\n", "\nCONHECIMENTO:\n"))
 		b.WriteString(strings.Join(kno, "\n"))
+	}
+	if len(mis) > 0 {
+		b.WriteString(pick(m.zh(), "\n本任务已记录(mission_search 可查详情):\n", "\nDESTA MISSÃO (já registrado; detalhe com mission_search):\n"))
+		b.WriteString(strings.Join(mis, "\n"))
 	}
 	if len(integHits) > 0 {
 		b.WriteString(pick(m.zh(), "\n集成(框架代码级漏洞):\n", "\nINTEGRAÇÃO (vulnerabilidade de código do framework — confira a pré-condição):\n"))
@@ -1547,6 +1720,63 @@ func (m *Mission) addUsage(u llm.TokenUsage) {
 	}
 }
 
+// beginHyp registra (ou atualiza) a proveniência da hipótese no momento do
+// despacho — id estável derivado do texto, rodada, worker e origens já validadas
+// contra os ids reais da missão — e devolve o id para carimbar no ctx do worker.
+func (m *Mission) beginHyp(step Step, round int, tag string) string {
+	id := store.HypID(step.Text)
+	if m.Store == nil || id == "" {
+		return id
+	}
+	m.Store.SaveHypothesis(store.Hypothesis{
+		ID: id, Text: step.Text, Test: step.Test, Round: round, Worker: tag,
+		Origins: m.validOrigins(step.Origins),
+	})
+	return id
+}
+
+func (m *Mission) setHypVerdict(id, verdict string) {
+	if m.Store == nil || id == "" {
+		return
+	}
+	m.Store.SetHypothesisVerdict(id, verdict)
+}
+
+// validOrigins filtra as origens que o planner informou, mantendo só "objetivo" e
+// os ids (fato#/achado#/cap#) que DE FATO existem na missão corrente — o modelo
+// não inventa a cadeia. Sem origem válida, a hipótese liga direto ao objetivo.
+func (m *Mission) validOrigins(origins []string) []string {
+	if m.Store == nil || len(origins) == 0 {
+		return nil
+	}
+	task := m.Store.CurrentTask()
+	valid := map[string]bool{"goal": true}
+	for _, f := range m.Store.FactsFor(task) {
+		valid["fato#"+strconv.FormatInt(f.ID, 10)] = true
+	}
+	for _, f := range m.Store.FindingsFor(task) {
+		valid["achado#"+strconv.FormatInt(f.ID, 10)] = true
+	}
+	for _, c := range m.Store.CapabilitiesFor(task) {
+		valid["cap#"+strconv.FormatInt(c.ID, 10)] = true
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, o := range origins {
+		id, ok := store.OriginNodeID(o)
+		if !ok || !valid[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if id == "goal" {
+			out = append(out, "objetivo")
+		} else {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // syncCapsFromFindings garante que todo ACHADO que representa uma primitiva de ataque
 // encadeável vire também uma CAPACIDADE confirmada — mesmo que o worker não tenha
 // chamado record_capability. Assim o planejador sempre enxerga "o que já é meu" e
@@ -1574,7 +1804,7 @@ func (m *Mission) syncCapsFromFindings() {
 		}
 		m.Store.SaveCapability(store.Capability{
 			Kind: kind, Target: f.Target, Summary: f.Title, PoC: firstLineN(f.Evidence, 400),
-			Precond: "derivada do achado #" + fmt.Sprint(f.ID),
+			Precond: "derivada do achado #" + fmt.Sprint(f.ID), Hyp: f.Hyp,
 		})
 		existing = m.Store.CapabilitiesFor(task)
 	}
@@ -1619,6 +1849,300 @@ const maxObjVetoes = 3
 // mission_complete prematuro.
 func (m *Mission) objectiveGuardActive() bool {
 	return m.capsCount() > 0 && m.chainStall >= 1
+}
+
+// ───────────────────────── Orçamento de atenção por técnica ─────────────────────────
+//
+// Terceiro freio (complementar a maxHypAttempts e noProgress): conta o saldo por
+// TÉCNICA declarada pelo planejador, não por texto da hipótese. Uma rodada que mexe
+// numa técnica sem produzir nada novo gasta 1 moeda dela; diversificar devolve moeda.
+// Default: SOFT (só diretriz + saldo visível ao planner); o bloqueio HARD (pular o
+// dispatch da técnica zerada) é opt-in via CANGACEIRO_FRENTE_HARD=1.
+
+var (
+	maxFrenteCoins = 10
+	frenteHard     = false
+)
+
+func init() {
+	if v := os.Getenv("CANGACEIRO_FRENTE_COINS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			maxFrenteCoins = n
+		}
+	}
+	if os.Getenv("CANGACEIRO_FRENTE_HARD") == "1" {
+		frenteHard = true
+	}
+}
+
+// vocabulário canônico das técnicas (slugs).
+var tecnicaVocab = map[string]bool{
+	"recon": true, "lfi-rfi": true, "rce": true, "injecao-sql": true, "ssti": true,
+	"xxe": true, "ssrf": true, "xss": true, "upload": true, "deserializacao": true,
+	"controle-de-acesso": true, "autenticacao": true, "sessao-jwt": true, "cripto": true,
+	"rede-servico": true, "ad-identidade": true, "nuvem": true, "outros": true,
+}
+
+// sinônimos óbvios → slug canônico. Mantido pequeno e fácil de editar.
+var tecnicaSinonimos = map[string]string{
+	"sql": "injecao-sql", "sqli": "injecao-sql", "sql-injection": "injecao-sql",
+	"sqlinjection": "injecao-sql", "injecaosql": "injecao-sql", "nosql": "injecao-sql",
+	"nosqli": "injecao-sql", "injection-sql": "injecao-sql",
+	"lfi": "lfi-rfi", "rfi": "lfi-rfi", "file-inclusion": "lfi-rfi", "fileinclusion": "lfi-rfi",
+	"traversal": "lfi-rfi", "path-traversal": "lfi-rfi", "pathtraversal": "lfi-rfi", "lfirfi": "lfi-rfi",
+	"command-injection": "rce", "commandinjection": "rce", "cmdi": "rce", "code-execution": "rce",
+	"codeexec": "rce", "execucao-remota": "rce", "command-exec": "rce",
+	"template-injection": "ssti", "templateinjection": "ssti",
+	"xml-external-entity": "xxe",
+	"server-side-request-forgery": "ssrf",
+	"cross-site-scripting": "xss", "crosssitescripting": "xss",
+	"file-upload": "upload", "fileupload": "upload", "arbitrary-file-upload": "upload",
+	"deserialization": "deserializacao", "desserializacao": "deserializacao", "unserialize": "deserializacao",
+	"idor": "controle-de-acesso", "bola": "controle-de-acesso", "broken-access": "controle-de-acesso",
+	"broken-access-control": "controle-de-acesso", "access-control": "controle-de-acesso",
+	"authz": "controle-de-acesso", "autorizacao": "controle-de-acesso", "mass-assignment": "controle-de-acesso",
+	"privilege-escalation": "controle-de-acesso", "privesc": "controle-de-acesso", "priv-esc": "controle-de-acesso",
+	"escalonamento": "controle-de-acesso", "escalonamento-de-privilegio": "controle-de-acesso",
+	"authentication": "autenticacao", "auth": "autenticacao", "auth-bypass": "autenticacao",
+	"authentication-bypass": "autenticacao", "login-bypass": "autenticacao", "bypass-auth": "autenticacao",
+	"jwt": "sessao-jwt", "sessao": "sessao-jwt", "session": "sessao-jwt", "token-forge": "sessao-jwt",
+	"token": "sessao-jwt", "cookie": "sessao-jwt",
+	"crypto": "cripto", "cryptography": "cripto", "criptografia": "cripto",
+	"rede": "rede-servico", "network": "rede-servico", "service": "rede-servico", "servico": "rede-servico",
+	"port": "rede-servico", "porta": "rede-servico", "rede-servica": "rede-servico",
+	"ad": "ad-identidade", "active-directory": "ad-identidade", "kerberos": "ad-identidade",
+	"ldap": "ad-identidade", "identidade": "ad-identidade",
+	"cloud": "nuvem", "aws": "nuvem", "gcp": "nuvem", "azure": "nuvem", "imds": "nuvem",
+	"reconnaissance": "recon", "fingerprint": "recon", "enumeration": "recon", "enumeracao": "recon",
+	"other": "outros", "outro": "outros",
+}
+
+// canonTecnica normaliza a ETIQUETA CURTA declarada pelo planejador (minúsculas, sem
+// acento, separadores → "-") e mapeia sinônimos óbvios ao slug canônico. NÃO é parsing
+// do texto livre da hipótese — só canoniza a etiqueta. Desconhecido/vazio → "outros".
+func canonTecnica(s string) string {
+	s = strings.TrimSpace(foldAccents.Replace(strings.ToLower(s)))
+	if s == "" {
+		return "outros"
+	}
+	s = strings.Map(func(r rune) rune {
+		if r == ' ' || r == '_' || r == '/' || r == '\\' || r == '.' {
+			return '-'
+		}
+		return r
+	}, s)
+	for strings.Contains(s, "--") {
+		s = strings.ReplaceAll(s, "--", "-")
+	}
+	s = strings.Trim(s, "-")
+	if v, ok := tecnicaSinonimos[s]; ok {
+		return v
+	}
+	if tecnicaVocab[s] {
+		return s
+	}
+	return "outros"
+}
+
+func (m *Mission) coinsOf(tc string) int {
+	if m.coins != nil {
+		if v, ok := m.coins[tc]; ok {
+			return v
+		}
+	}
+	return maxFrenteCoins
+}
+
+func (m *Mission) setCoins(tc string, v int) {
+	if v < 0 {
+		v = 0
+	}
+	if v > maxFrenteCoins {
+		v = maxFrenteCoins
+	}
+	if m.coins == nil {
+		m.coins = map[string]int{}
+	}
+	m.coins[tc] = v
+}
+
+func (m *Mission) setHidTech(hid, tc string) {
+	if hid == "" {
+		return
+	}
+	if m.hidTech == nil {
+		m.hidTech = map[string]string{}
+	}
+	m.hidTech[hid] = tc
+}
+
+func (m *Mission) maxFindingID() int64 {
+	if m.Store == nil {
+		return 0
+	}
+	var mx int64
+	for _, f := range m.Store.FindingsFor(m.Store.CurrentTask()) {
+		if f.ID > mx {
+			mx = f.ID
+		}
+	}
+	return mx
+}
+
+func (m *Mission) maxCapID() int64 {
+	if m.Store == nil {
+		return 0
+	}
+	var mx int64
+	for _, c := range m.Store.CapabilitiesFor(m.Store.CurrentTask()) {
+		if c.ID > mx {
+			mx = c.ID
+		}
+	}
+	return mx
+}
+
+// producedTechSince devolve as técnicas que PRODUZIRAM algo qualitativamente novo na
+// rodada — um ACHADO ou uma CAPACIDADE novos (id acima da marca d'água do início da
+// rodada) cujo campo Hyp pertence a um Step daquela técnica. Usa findings/caps (não
+// fatos soltos) de propósito: fato é escrito a cada observação e inflaria a isenção.
+func (m *Mission) producedTechSince(findBase, capBase int64) map[string]bool {
+	out := map[string]bool{}
+	if m.Store == nil {
+		return out
+	}
+	task := m.Store.CurrentTask()
+	for _, f := range m.Store.FindingsFor(task) {
+		if f.ID > findBase && f.Hyp != "" {
+			if tc, ok := m.hidTech[f.Hyp]; ok {
+				out[tc] = true
+			}
+		}
+	}
+	for _, c := range m.Store.CapabilitiesFor(task) {
+		if c.ID > capBase && c.Hyp != "" {
+			if tc, ok := m.hidTech[c.Hyp]; ok {
+				out[tc] = true
+			}
+		}
+	}
+	return out
+}
+
+// primitivaTecnicas: as técnicas das CAPACIDADES já confirmadas (via hidTech). Durante
+// o guard de objetivo, essas técnicas ficam ISENTAS (hora de furar a primitiva até a flag).
+func (m *Mission) primitivaTecnicas() map[string]bool {
+	out := map[string]bool{}
+	if m.Store == nil {
+		return out
+	}
+	for _, c := range m.Store.CapabilitiesFor(m.Store.CurrentTask()) {
+		if c.Hyp == "" {
+			continue
+		}
+		if tc, ok := m.hidTech[c.Hyp]; ok {
+			out[tc] = true
+		}
+	}
+	return out
+}
+
+// tecnicaIsenta: técnicas que nunca gastam moeda nem são suspensas. recon (largura é
+// desejável) e, durante o guard de objetivo, a(s) técnica(s) da primitiva confirmada.
+func (m *Mission) tecnicaIsenta(tc string) bool {
+	if tc == "recon" {
+		return true
+	}
+	if m.objectiveGuardActive() {
+		return m.primitivaTecnicas()[tc]
+	}
+	return false
+}
+
+// settleCoins contabiliza o fim da rodada: técnica despachada que NÃO produziu nada
+// novo (e não isenta) gasta 1 moeda; técnica não despachada devolve 1 (teto
+// maxFrenteCoins). Recalcula m.starved (técnicas zeradas e não isentas).
+func (m *Mission) settleCoins(dispatched, produced map[string]bool) {
+	for tc := range dispatched {
+		if m.tecnicaIsenta(tc) || produced[tc] {
+			continue
+		}
+		m.setCoins(tc, m.coinsOf(tc)-1)
+	}
+	for tc := range m.coins {
+		if dispatched[tc] {
+			continue
+		}
+		if m.coinsOf(tc) < maxFrenteCoins {
+			m.setCoins(tc, m.coinsOf(tc)+1)
+		}
+	}
+	m.starved = nil
+	for tc, v := range m.coins {
+		if v == 0 && !m.tecnicaIsenta(tc) {
+			m.starved = append(m.starved, tc)
+		}
+	}
+	sort.Strings(m.starved)
+}
+
+// saldoStr: linha compacta de saldo por técnica TOCADA, ordenada por slug.
+func (m *Mission) saldoStr() string {
+	if len(m.coins) == 0 {
+		return ""
+	}
+	tcs := make([]string, 0, len(m.coins))
+	for tc := range m.coins {
+		tcs = append(tcs, tc)
+	}
+	sort.Strings(tcs)
+	parts := make([]string, 0, len(tcs))
+	for _, tc := range tcs {
+		parts = append(parts, fmt.Sprintf("%s %d/%d", tc, m.coins[tc], maxFrenteCoins))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// tecnicasBaixas: técnicas tocadas com saldo ≤ 2 (e não isentas) — gatilho da diretriz soft.
+func (m *Mission) tecnicasBaixas() []string {
+	var out []string
+	for tc, v := range m.coins {
+		if v <= 2 && !m.tecnicaIsenta(tc) {
+			out = append(out, tc)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func starvedHeader(zh bool, tecnicas, saldo string) string {
+	if zh {
+		return fmt.Sprintf("⚠ 下列技术的【注意力预算已归零】——你反复用它们却没有产出任何新东西。不要再提出这些技术的假设(包括改写):%s。请开启一个【完整的】技术——每在新技术上提一个假设，就会把预算还给归零的技术。当前余额:%s。\n", tecnicas, saldo)
+	}
+	return fmt.Sprintf("⚠ ORÇAMENTO DE ATENÇÃO ZERADO nas técnicas abaixo — você insistiu nelas sem produzir nada novo. NÃO reproponha hipóteses dessas técnicas (nem reescritas): %s. Abra uma técnica INTACTA — cada hipótese numa técnica nova devolve orçamento às zeradas. Saldo atual: %s.\n", tecnicas, saldo)
+}
+
+func mudeDeTecnicaDirective(zh bool, tecnicas string) string {
+	if zh {
+		return fmt.Sprintf("⚠ 请多样化:技术 %s 的注意力预算偏低(余额≤2)。现在优先选择【完整】技术的假设——开启新技术会把预算还给偏低的技术。只要还有其他技术的攻击面没碰过,就别死守同一条路线。", tecnicas)
+	}
+	return fmt.Sprintf("⚠ DIVERSIFIQUE: as técnicas %s estão com orçamento de atenção baixo (saldo ≤ 2). Prefira AGORA hipóteses de uma técnica INTACTA — abrir técnica nova devolve orçamento às que estão baixas. Não insista na mesma rota enquanto houver superfície de outra técnica sem tocar.", tecnicas)
+}
+
+func tecnicaFaltouReminder(zh bool) string {
+	if zh {
+		return "⚠ 每个假设都要填写 `tecnica` 字段(它所检验的技术/原理)——上一轮有假设漏填了。"
+	}
+	return "⚠ Preencha o campo `tecnica` (a técnica/princípio que o teste exercita) em TODAS as hipóteses — na rodada anterior alguma veio sem ele."
+}
+
+func anyTecnicaFaltou(plan []Step) bool {
+	for _, s := range plan {
+		if isTodo(s.Status) && strings.TrimSpace(s.Tecnica) == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // objectiveGuardDirective: diretriz FORTE que obriga o planejador a dedicar a próxima

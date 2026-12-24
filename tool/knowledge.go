@@ -69,7 +69,7 @@ func (k *Knowledge) Run(ctx context.Context, raw json.RawMessage) (string, error
 		}
 		return idx, nil
 	default:
-		hits := k.Store.SearchIn(a.Query, a.Domain, limit)
+		hits := k.Store.Buscar(ctx, a.Query, a.Domain, limit, false)
 		if len(hits) == 0 {
 			if strings.TrimSpace(a.Domain) != "" {
 				return fmt.Sprintf("nenhum padrão casou com %q no domínio %q. Tente sem domain, ou outro domínio do mapa.", a.Query, a.Domain), nil

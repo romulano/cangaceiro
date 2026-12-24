@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const seededKnowledge = 97 // 0004 (51) + 0005_seed_knowledge_ctf (19) + 0006_seed_knowledge_docker_k8s (14) + 0007_seed_knowledge_docker_k8s_2 (12) + 0008_seed_knowledge_k8s_nodeport (1)
+const seededKnowledge = 98 // 0004 (51) + 0005_seed_knowledge_ctf (19) + 0006_seed_knowledge_docker_k8s (14) + 0007_seed_knowledge_docker_k8s_2 (12) + 0008_seed_knowledge_k8s_nodeport (1) + 0012_seed_knowledge_revogacao (1)
 
 func openTestDB(t *testing.T, dir string) *sql.DB {
 	t.Helper()
@@ -176,7 +176,7 @@ func TestMigrationsRodamUmaVezEmOrdem(t *testing.T) {
 		rows.Scan(&n)
 		got = append(got, n)
 	}
-	want := []string{"0001_create_knowledge_table", "0002_create_experience_table", "0003_create_experience_example_table", "0004_seed_knowledge", "0005_seed_knowledge_ctf", "0006_seed_knowledge_docker_k8s", "0007_seed_knowledge_docker_k8s_2", "0008_seed_knowledge_k8s_nodeport", "0009_create_integration_tables", "0010_integration_live_connections", "0011_integration_conn_mode"}
+	want := []string{"0001_create_knowledge_table", "0002_create_experience_table", "0003_create_experience_example_table", "0004_seed_knowledge", "0005_seed_knowledge_ctf", "0006_seed_knowledge_docker_k8s", "0007_seed_knowledge_docker_k8s_2", "0008_seed_knowledge_k8s_nodeport", "0009_create_integration_tables", "0010_integration_live_connections", "0011_integration_conn_mode", "0012_seed_knowledge_revogacao", "0013_create_ponte_servico"}
 	if len(got) != len(want) {
 		t.Fatalf("migrations registradas: %v", got)
 	}

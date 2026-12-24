@@ -122,6 +122,26 @@ func TestHasVerdict(t *testing.T) {
 	}
 }
 
+func TestObjectiveMetIn(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"marcador PT", "CONFIRMADA — li a flag via SQLi. OBJETIVO CUMPRIDO: secret.message=abc, /done status:true.", true},
+		{"marcador ZH", "证实:通过 SQLi 读到了 flag。目标达成:secret.message=abc。", true},
+		{"so veredito, sem marcador (primitiva confirmada)", "CONFIRMADA — RCE confirmado, mas a flag ainda não foi lida.", false},
+		{"palavra objetivo corriqueira nao casa", "O objetivo da missão segue em aberto; próximo teste é LFI.", false},
+		{"vazio", "", false},
+		{"minusculo nao casa (frase e em CAIXA ALTA)", "objetivo cumprido em minúsculo não deve casar.", false},
+	}
+	for _, c := range cases {
+		if got := objectiveMetIn(c.text); got != c.want {
+			t.Errorf("%s: objectiveMetIn(%q) = %v, quer %v", c.name, c.text, got, c.want)
+		}
+	}
+}
+
 func TestRoundProgress(t *testing.T) {
 	cases := []struct {
 		newFinding, fresh, want bool

@@ -132,3 +132,46 @@ func (h *Hub) Unsubscribe(ch chan hubMsg) {
 		close(ch)
 	}
 }
+
+// Seq devolve o último número de sequência emitido pelo hub.
+func (h *Hub) Seq() int64 {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.seq
+}
+
+// MissionLog lê o log em disco da missão taskID e devolve as linhas da ÚLTIMA
+// execução (a partir do último banner "log iniciado"), já sem os banners, junto
+// do seq corrente do hub — que o cliente usa como marca d'água para não aplicar
+// de novo, pelo stream ao vivo, o que acabou de reconstruir do log.
+func (h *Hub) MissionLog(taskID string) ([]string, int64) {
+	if h == nil {
+		return nil, 0
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || h.logsDir == "" {
+		return nil, h.Seq()
+	}
+	b, err := os.ReadFile(filepath.Join(h.logsDir, taskID+".log"))
+	if err != nil {
+		return nil, h.Seq()
+	}
+	all := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	start := 0
+	for i, ln := range all {
+		if strings.Contains(ln, "===== missão") && strings.Contains(ln, "log iniciado") {
+			start = i + 1
+		}
+	}
+	out := make([]string, 0, len(all)-start)
+	for _, ln := range all[start:] {
+		if strings.HasPrefix(ln, "===== missão") {
+			continue
+		}
+		out = append(out, ln)
+	}
+	return out, h.Seq()
+}

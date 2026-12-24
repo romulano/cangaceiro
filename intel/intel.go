@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"cangaceiro/store"
 )
 
 type Source struct {
@@ -61,6 +63,7 @@ type Store struct {
 	sources  []Source
 	items    []Item
 	itemSeen map[string]bool
+	rag      store.Rag
 }
 
 func Open(dir string) (*Store, error) {
@@ -184,7 +187,10 @@ func (s *Store) MarkFetched(id, status string, added int) {
 func (s *Store) SaveItems(items []Item) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, _ := os.OpenFile(filepath.Join(s.dir, "intel_items.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	var f *os.File
+	if s.rag == nil {
+		f, _ = os.OpenFile(filepath.Join(s.dir, "intel_items.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	}
 	defer func() {
 		if f != nil {
 			f.Close()
@@ -204,6 +210,9 @@ func (s *Store) SaveItems(items []Item) int {
 		}
 		s.itemSeen[k] = true
 		s.items = append(s.items, it)
+		if s.rag != nil {
+			s.rag.Anotar(IDExterno(it), it)
+		}
 		if f != nil {
 			if b, err := json.Marshal(it); err == nil {
 				f.Write(append(b, '\n'))

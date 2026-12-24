@@ -102,6 +102,7 @@ Legenda: **✓** coberto · **~** parcial · **—** em aberto.
 |---|---|
 | **IDOR / BOLA** | ✓ [`authzprobe`](authzprobe/) |
 | **recurso autenticado sem autenticação** | ✓ [`authzprobe`](authzprobe/) |
+| **token que sobrevive à revogação** (exportação, link assinado, convite) | ✓ [`authzprobe`](authzprobe/) `-guardar` / `-apos-revogacao`; quem revoga é você |
 | path traversal | ✓ [`lfiprobe`](lfiprobe/) |
 | escalada de privilégio no SO | ✓ [`privesc`](privesc/), [`pspy`](pspy/) |
 | **escalada horizontal por papel** (usuário → admin no mesmo endpoint) | ~ o `authzprobe` compara identidades; não conhece "papel" |
