@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -369,7 +370,8 @@ func main() {
 	reg.Add(&tool.TrafficSearch{Store: st})
 	reg.Add(&tool.TrafficGet{Store: st})
 	reg.Add(&tool.RecordFact{Store: st})
-	reg.Add(&tool.RecordFinding{Store: st})
+	knowledgeTool := &tool.Knowledge{Store: knowledgeStore}
+	reg.Add(&tool.RecordFinding{Store: st, Escrivao: knowledgeTool})
 	reg.Add(&tool.MissionSearch{Store: st})
 	reg.Add(&tool.RecordCapability{Store: st})
 	oobMgr := &tool.OOB{Addr: *oobAddr}
@@ -380,7 +382,6 @@ func main() {
 	reg.Add(&tool.ListAssets{Store: st})
 	reg.Add(&tool.IngestScan{Store: st, WorkDir: absWork})
 	reg.Add(&tool.AttackPaths{Store: st})
-	knowledgeTool := &tool.Knowledge{Store: knowledgeStore}
 	reg.Add(knowledgeTool)
 	integrationHub := integ.New(integrationStore)
 	reg.Add(&tool.FrameworkIntel{Hub: integrationHub})
@@ -532,7 +533,8 @@ func main() {
 
 	fgPrimary, fgFallback := forgeClients(profileStore, client)
 	forgeTool.SetContext(fgPrimary, fgFallback, os.Stdout)
-	knowledgeTool.SetJudge(client)
+	esc, escReserva := escrivaoClients(profileStore, client)
+	knowledgeTool.SetEscrivao(esc, escReserva, os.Stdout)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -908,8 +910,9 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 				defer d.forge.SetContext(nil, nil, nil)
 			}
 			if d.knowledgeTool != nil {
-				d.knowledgeTool.SetJudge(chat)
-				defer d.knowledgeTool.SetJudge(nil)
+				esc, escReserva := escrivaoClients(d.profiles, chat)
+				d.knowledgeTool.SetEscrivao(esc, escReserva, d.hub)
+				defer d.knowledgeTool.SetEscrivao(nil, nil, nil)
 			}
 			if t.UseVPN {
 				if d.vpns == nil {
@@ -1016,7 +1019,13 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 			if t.UsageLimitPct > 0 {
 				m.Usage = usageBudgetForTask(d.tasks, t, profile, d.client)
 			}
-			return m.Run(ctx, t.Goal)
+			err := m.Run(ctx, t.Goal)
+			// Achado crítico/alto que o escrivão não conseguiu julgar na hora vai a ele
+			// agora — menos se a missão foi cancelada ou parou pelo limite de uso.
+			if d.knowledgeTool != nil && !errors.Is(err, agent.ErrUsageLimit) {
+				d.knowledgeTool.LavrarPendentes(ctx, d.st.FindingsFor(t.ID))
+			}
+			return err
 		},
 	}
 	sd := *scopeDesc
@@ -1205,6 +1214,18 @@ func forgeClients(ps *store.ProfileStore, def *llm.Client) (primary, fallback *l
 		}
 	}
 	return fallback, fallback
+}
+
+// escrivaoClients monta as LLMs do escrivão: a dedicada (perfil com papel
+// "escrivao"), se cadastrada, com a corrente da missão (def) de reserva. Sem perfil
+// "escrivao", quem escreve é a corrente.
+func escrivaoClients(ps *store.ProfileStore, def llm.Chatter) (primaria, reserva llm.Chatter) {
+	if ps != nil {
+		if p, ok := ps.ByRoleExact("escrivao"); ok {
+			return server.ClientFromProfile(p), def
+		}
+	}
+	return def, nil
 }
 
 func chatterForTask(ps *store.ProfileStore, chosen *store.LLMProfile, fallback *llm.Client, failover bool, out io.Writer) llm.Chatter {

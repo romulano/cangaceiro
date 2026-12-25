@@ -518,7 +518,7 @@ function patchList(el,items){
 }
 function initChannels(){
   S.channels={}; chSeq=0; S.tagRun={}; S.curRun=null; S.phase='idle'; S.runSeq=0; S.curPlanRound=null;
-  chan('geral','geral','Geral'); chan('planner','planner','Planner'); chan('forja','forja','Forja'); S.activeCh='geral';
+  chan('geral','geral','Geral'); chan('planner','planner','Planner'); chan('forja','forja','Forja'); chan('escrivao','escrivao','Escrivão'); S.activeCh='geral';
 }
 function chan(id,section,title){
   let c=S.channels[id];
@@ -745,7 +745,7 @@ function classify(raw){
   const tag=line.match(/^\[(w\d+|[a-z0-9]+)\]\s?(.*)$/);
   let body=line, tagged=false;
   if(tag){laneId=tag[1];body=tag[2];tagged=true;}
-  if(tag&&(tag[1]==='tarefa'||tag[1]==='operador'||tag[1]==='forja'||tag[1]==='rede'||tag[1]==='cangaceiro'||tag[1]==='escopo'))return null;
+  if(tag&&(tag[1]==='tarefa'||tag[1]==='operador'||tag[1]==='forja'||tag[1]==='escrivao'||tag[1]==='rede'||tag[1]==='cangaceiro'||tag[1]==='escopo'))return null;
 
   if(m=body.match(/━━\s*rodada\s+(\d+)\/(\d+)/)){S.round=+m[1];S.total=+m[2];S.current='planner';
     return {kind:'divider',lane:'planner',text:`rodada ${m[1]}/${m[2]}`};}
@@ -830,7 +830,7 @@ function routeLine(raw){
   let m; const tag=line.match(/^\[([^\]]+)\]\s?(.*)$/); let body=line, tg=null;
   if(tag){tg=tag[1];body=tag[2];}
   if(tg==='operador'){ push('geral',{role:'system',kind:'note',text:'✓ recebido pelo cangaceiro: '+body}); return; }
-  if(tg==='forja'){ const kind=body.startsWith('✓')?'done':(body.startsWith('✗')?'error':'note'); push('forja',{role:'system',kind,text:body}); lineDirty.add('forja'); return; }
+  if(tg==='forja'||tg==='escrivao'){ const kind=body.startsWith('✓')?'done':(body.startsWith('✗')?'error':'note'); push(tg,{role:'system',kind,text:body}); lineDirty.add(tg); return; }
   if(tg==='rede'){ push('geral',{role:'system',kind:'note',text:'rede · '+body}); lineDirty.add('geral'); return; }
   if(tg==='cangaceiro'){ push('geral',{role:'system',kind:'final',ok:true,text:body}); lineDirty.add('geral'); return; }
   if(tg==='escopo'){ push('geral',{role:'system',kind:'note',text:'escopo '+body}); lineDirty.add('geral'); return; }
@@ -930,7 +930,7 @@ document.addEventListener('pointerdown',()=>{mouseDown=true;},true);
 document.addEventListener('pointerup',()=>{mouseDown=false;},true);
 function scheduleRender(){ if(rt)return; rt=setTimeout(function tick(){ if(mouseDown){rt=setTimeout(tick,500);return;} rt=null; render(); },2000); }
 
-// hydrateFromLog reconstrói os canais (geral/planner/forja/runs) de uma missão a
+// hydrateFromLog reconstrói os canais (geral/planner/forja/escrivao/runs) de uma missão a
 // partir do seu log completo em disco, replayando as MESMAS linhas pelo mesmo
 // parser do stream. Sem isto, sair e voltar à tela (ou recarregar) perde os runs
 // porque o stream ao vivo só reenvia ~200 linhas. opts.live=true aplica direto em
@@ -1040,6 +1040,7 @@ function chanIcon(c){
   if(c.section==='geral')return '<span class="gi">◉</span>';
   if(c.section==='planner')return '<span class="gi">❖</span>';
   if(c.section==='forja')return '<span class="gi">🔨</span>';
+  if(c.section==='escrivao')return '<span class="gi">✒</span>';
   if(c.status==='running')return '<span class="spin"></span>';
   if(c.status==='failed')return '<span class="st x">✗</span>';
   if(c.status==='refuted')return '<span class="st r">✓</span>';
@@ -1066,7 +1067,7 @@ function paintRail(){
   const vc=VC(); if(!vc)return;
   if(!el._init){
     el._init=true;
-    el.innerHTML=['geral','planner','forja','runs'].map(s=>`<div class="railsec"><div class="railhdr" data-sh="${s}"></div>${s==='runs'?'<div class="runfilt" data-rf></div>':''}<div data-sl="${s}"></div></div>`).join('');
+    el.innerHTML=['geral','planner','forja','escrivao','runs'].map(s=>`<div class="railsec"><div class="railhdr" data-sh="${s}"></div>${s==='runs'?'<div class="runfilt" data-rf></div>':''}<div data-sl="${s}"></div></div>`).join('');
     el.addEventListener('pointerdown',e=>{
       const fb=e.button===0&&e.target.closest('.runfilt button');
       if(fb){ S.runFilter=fb.dataset.f; paintRail(); return; }
@@ -1081,7 +1082,7 @@ function paintRail(){
   const allRunIds=allRuns.map(c=>c.id);
   const rfEl=el.querySelector('[data-rf]');
   if(rfEl)setHTML(rfEl,RUNFILT.map(([k,lb])=>`<button data-f="${k}" class="${k===rf?'on':''}" title="${lb==='Todos'?'mostrar todos os runs':'mostrar só '+lb}">${lb}<span class="fc">${counts[k]}</span></button>`).join(''));
-  const secs={geral:['Chat geral',['geral'],['geral']],planner:['Planejamento',['planner'],['planner']],forja:['Forja',['forja'],['forja']],runs:['Runs',allRunIds,runIds]};
+  const secs={geral:['Chat geral',['geral'],['geral']],planner:['Planejamento',['planner'],['planner']],forja:['Forja',['forja'],['forja']],escrivao:['Escrivão',['escrivao'],['escrivao']],runs:['Runs',allRunIds,runIds]};
   for(const s in secs){
     const [t,unreadIds,listIds]=secs[s];
     setHTML(el.querySelector(`[data-sh="${s}"]`),t+secUnread(vc,unreadIds));
@@ -1956,11 +1957,12 @@ function openProfileForm(p){
         <option value="low"${e.effort==='low'?' selected':''}>low</option>
         <option value="medium"${e.effort==='medium'?' selected':''}>medium</option>
         <option value="high"${e.effort==='high'?' selected':''}>high</option></select></label>
-      <label>Papel no roteador <span class="muted">(planner=forte · worker=barato · both=os dois · forja=gerador de ferramentas)</span><select id="pf-role" class="inp">
+      <label>Papel no roteador <span class="muted">(planner=forte · worker=barato · both=os dois · forja=gerador de ferramentas · escrivão=guarda o conhecimento)</span><select id="pf-role" class="inp">
         <option value="both"${(!e.role||e.role==='both')?' selected':''}>both — planejador + workers</option>
         <option value="planner"${e.role==='planner'?' selected':''}>planner — só planejamento (modelo forte)</option>
         <option value="worker"${e.role==='worker'?' selected':''}>worker — só execução (modelo barato)</option>
-        <option value="forja"${e.role==='forja'?' selected':''}>forja — só a forja (gerador de programas)</option></select></label>
+        <option value="forja"${e.role==='forja'?' selected':''}>forja — só a forja (gerador de programas)</option>
+        <option value="escrivao"${e.role==='escrivao'?' selected':''}>escrivão — julga, confere e escreve o conhecimento</option></select></label>
       <label>Base URL *<input id="pf-url" class="inp mono" value="${esc(e.base_url||'')}" placeholder="http://127.0.0.1:8765/v1"></label>
       <label>API Key ${isEdit?'<span class="muted">(em branco = manter a atual)</span>':''}<input id="pf-key" class="inp mono" type="password" placeholder="${isEdit&&e.has_key?('atual: '+esc(e.key_hint||'•••')):'Bearer token (opcional em lab local)'}"></label>
       <label>Corretor de chamadas <span class="muted">(LLM forte NA FRENTE de um modelo local fraco — ex.: 7B — que só conserta a chamada de função; vazio = desligado)</span>

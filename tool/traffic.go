@@ -65,12 +65,18 @@ func (t *TrafficGet) Run(_ context.Context, raw json.RawMessage) (string, error)
 	return string(b), nil
 }
 
-type RecordFinding struct{ Store *store.Store }
+type RecordFinding struct {
+	Store *store.Store
+	// Escrivao recebe OBRIGATORIAMENTE todo achado crítico ou alto: quem chama é o
+	// código, não o worker. nil = sem escrivão.
+	Escrivao *Knowledge
+}
 
 func (t *RecordFinding) Name() string { return "record_finding" }
 func (t *RecordFinding) Description() string {
 	return "Registra uma vulnerabilidade/observação CONFIRMADA (com evidência reproduzível). " +
-		"Use só quando você realmente disparou e obteve prova — não para suspeitas."
+		"Use só quando você realmente disparou e obteve prova — não para suspeitas. " +
+		"Achado critical ou high vai automaticamente ao ESCRIVÃO, que decide se vira conhecimento: explique em detail o MECANISMO (o que você mandou e por que funciona)."
 }
 func (t *RecordFinding) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{
@@ -95,8 +101,13 @@ func (t *RecordFinding) Run(ctx context.Context, raw json.RawMessage) (string, e
 	if f.Title == "" || f.Detail == "" {
 		return "", fmt.Errorf("title e detail são obrigatórios")
 	}
-	id := t.Store.SaveFinding(store.Finding{
+	achado := store.Finding{
 		Title: f.Title, Severity: f.Severity, Target: f.Target, Detail: f.Detail, Evidence: f.Evidence, Hyp: store.HypFrom(ctx),
-	})
-	return fmt.Sprintf("achado #%d registrado: [%s] %s", id, f.Severity, f.Title), nil
+	}
+	achado.ID = t.Store.SaveFinding(achado)
+	out := fmt.Sprintf("achado #%d registrado: [%s] %s", achado.ID, f.Severity, f.Title)
+	if msg := t.Escrivao.LavrarAchado(ctx, achado); msg != "" {
+		out += "\n" + msg
+	}
+	return out, nil
 }

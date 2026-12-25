@@ -46,16 +46,16 @@ func TestKnowledgeAprende(t *testing.T) {
 		t.Fatalf("sem a marca: %s", out)
 	}
 
-	k.SetJudge(curadorFalso{`{"action":"append","target_id":"` + id + `","entry":{"hypothesis":"octal também fura"}}`})
+	k.SetEscrivao(curadorFalso{`{"action":"append","target_id":"` + id + `","entry":{"hypothesis":"octal também fura"}}`}, nil, nil)
 	add("")
 	if g, _ := ks.Get(id); ks.Count() != n+1 || !strings.Contains(g.Technique, "- octal também fura — o filtro compara texto") {
 		t.Fatalf("append: %q", g.Technique)
 	}
-	k.SetJudge(curadorFalso{`{"action":"duplicate","target_id":"` + id + `"}`})
+	k.SetEscrivao(curadorFalso{`{"action":"duplicate","target_id":"` + id + `"}`}, nil, nil)
 	if add(""); ks.Count() != n+1 {
 		t.Fatal("duplicata não pode gravar")
 	}
-	k.SetJudge(curadorFalso{`{"action":"append","target_id":"inventado"}`})
+	k.SetEscrivao(curadorFalso{`{"action":"append","target_id":"inventado"}`}, nil, nil)
 	if add(""); ks.Count() != n+2 {
 		t.Fatal("id fora da lista: grava como novo")
 	}

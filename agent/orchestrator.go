@@ -213,7 +213,8 @@ const knowledgeToolHint = `BASE DE CONHECIMENTO (ferramenta "knowledge") — pad
 - Opcional: estreite com domain=<slug> (os domínios saem no MAPA do plano: active-directory, acesso-identidade, injecao, ssrf-redirect, arquivos-exec, api, cripto, logica-negocio, config-exposicao, rede-infra, binario, nuvem, ia-agentes, posexploracao, mobile, recon).
 - Item marcado "aprendido em missão" foi testado aqui por outro worker: comece por ele — mas não é prova, confirme com o teste.
 - action=get <id> lê a entrada inteira; action=list mostra o índice.
-- Ao COMPROVAR uma hipótese de ATAQUE, ou ao DESTRAVAR um ataque (um bypass de filtro, uma variação que fura o controle — ex.: SSRF que bloqueia 127.0.0.1 e o payload que fura o bloqueio), grave com action=add: título/gatilho/técnica/porquê GENÉRICOS (sem host, ip, token ou id da missão) + a hipótese testada. NÃO grave recon/fingerprint — só o que É ou LEVA a um ataque. Uma curadoria generaliza e evita duplicata.`
+- Ao COMPROVAR uma hipótese de ATAQUE, ou ao DESTRAVAR um ataque (um bypass de filtro, uma variação que fura o controle — ex.: SSRF que bloqueia 127.0.0.1 e o payload que fura o bloqueio), grave com action=add: título/gatilho/técnica/porquê GENÉRICOS (sem host, ip, token ou id da missão) + a hipótese testada. NÃO grave recon/fingerprint — só o que É ou LEVA a um ataque. O ESCRIVÃO julga se entra, confere se já existe e escreve.
+- Achado critical/high gravado com record_finding vai ao escrivão AUTOMATICAMENTE: não repita com action=add. Use add para o que não virou achado desses (um bypass, uma variação, um achado médio).`
 
 func (m *Mission) capabilities(role string) string {
 	zh := m.zh()
@@ -1345,7 +1346,8 @@ Regras:
   de filtro, uma variação que fura o controle — ex.: SSRF que bloqueava 127.0.0.1 e o payload que furou o
   bloqueio), grave a lição com knowledge action=add — título/gatilho/técnica/porquê GENÉRICOS (sem host,
   ip, token nem id da missão) e a hipótese testada. NÃO grave recon/fingerprint; só o que É ou LEVA a
-  um ataque. É assim que o sistema melhora de uma missão para a próxima.
+  um ataque. É assim que o sistema melhora de uma missão para a próxima. (Achado critical/high já vai ao
+  escrivão pelo record_finding: não repita com add.)
 - PROFUNDIDADE em controle de acesso / separação de privilégio (em QUALQUER camada: endpoint web, share
   SMB, objeto de AD, papel IAM, registro de banco): nunca conclua "sem acesso indevido / sem vazamento"
   testando UM objeto ou UMA identidade. Exercite SEMPRE com DUAS identidades/papéis (o seu e o de outro
@@ -1446,7 +1448,8 @@ const knowledgeToolHintZH = `知识库(工具 "knowledge")—— 已知攻击模
 - 一碰到具体攻击面(端点、参数、JWT、上传、GraphQL)，先用 knowledge action=search 以目标关键词拉出适用模式的"手法"，再动手，别盲打。
 - 标有"aprendido em missão"的条目是本系统在以往任务中实测过的:优先从它入手——但不是证据，仍需用测试确认。
 - action=get <id> 读整条；action=list 看索引。
-- 一旦【证实】一个攻击假设，或【打通】了一次攻击(绕过某过滤、用某变体穿过防护)，就用 action=add 记录：标题/触发条件/手法/原因都要【通用】(不含本次任务的主机、IP、token、id)，并附上所测试的假设。不要记录侦察/指纹——只记录"是攻击"或"通向攻击"的。会有一次 LLM 策展做通用化并去重。`
+- 一旦【证实】一个攻击假设，或【打通】了一次攻击(绕过某过滤、用某变体穿过防护)，就用 action=add 记录：标题/触发条件/手法/原因都要【通用】(不含本次任务的主机、IP、token、id)，并附上所测试的假设。不要记录侦察/指纹——只记录"是攻击"或"通向攻击"的。"书记员"(escrivão)会判断是否收录、查重并撰写。
+- 用 record_finding 记录的 critical/high 发现会【自动】交给书记员：不要再用 action=add 重复。`
 
 const plannerSystemZH = `你是一个授权渗透测试系统的"规划者"。按【假设流水线】(ARTEX 风格)工作，而不是枚举清单：
 

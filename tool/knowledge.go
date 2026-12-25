@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 
@@ -14,21 +15,35 @@ import (
 type Knowledge struct {
 	Store *store.KnowledgeStore
 
-	mu    sync.Mutex
-	judge llm.Chatter
+	mu       sync.Mutex
+	escrivao llm.Chatter // LLM do escrivão (perfil papel "escrivao", se houver)
+	reserva  llm.Chatter // LLM corrente da missão: usada se a do escrivão falhar
+	out      io.Writer
+	lavrados map[int64]bool // achados que o escrivão já julgou
+
+	// escrita põe as gravações em fila: a segunda só é julgada depois de a primeira
+	// estar na base, senão dois workers gravariam a mesma lição ao mesmo tempo.
+	escrita sync.Mutex
 }
 
-// SetJudge define o LLM que faz a curadoria do que os workers gravam (action=add).
-func (k *Knowledge) SetJudge(c llm.Chatter) {
+// SetEscrivao define a LLM que julga, confere e escreve o que entra na base, e a de
+// reserva (nil = sem reserva). out recebe as linhas "[escrivao]" do log.
+func (k *Knowledge) SetEscrivao(primaria, reserva llm.Chatter, out io.Writer) {
 	k.mu.Lock()
-	k.judge = c
+	k.escrivao, k.reserva, k.out = primaria, reserva, out
 	k.mu.Unlock()
 }
 
-func (k *Knowledge) judger() llm.Chatter {
+func (k *Knowledge) escrivaes() []llm.Chatter {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.judge
+	var out []llm.Chatter
+	for _, c := range []llm.Chatter{k.escrivao, k.reserva} {
+		if c != nil {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (k *Knowledge) Name() string { return "knowledge" }
@@ -40,7 +55,7 @@ func (k *Knowledge) Description() string {
 		"opcionalmente passe domain=<slug> para estreitar a um domínio do mapa (ex.: active-directory, acesso-identidade, injecao, ssrf-redirect, arquivos-exec, api, cripto, logica-negocio, config-exposicao, rede-infra, binario, nuvem, ia-agentes, posexploracao, mobile, recon); " +
 		"action='get' + id devolve a entrada completa; action='list' devolve o índice. Prefira search quando tiver um alvo concreto em mãos. " +
 		"action='add' GRAVA um padrão NOVO — use APENAS quando comprovar uma hipótese de ATAQUE ou destravar um ataque (um bypass de filtro, uma variação que fura o controle); nunca para recon/fingerprint. " +
-		"Escreva SEMPRE de forma GENÉRICA: nada de host, vhost, ip, domínio, token ou id real da missão — só a técnica, o gatilho e o porquê. Uma curadoria por LLM generaliza e evita duplicata."
+		"Escreva SEMPRE de forma GENÉRICA: nada de host, vhost, ip, domínio, token ou id real da missão — só a técnica, o gatilho e o porquê. O ESCRIVÃO (LLM própria) julga se entra, confere se já existe e escreve o registro final."
 }
 
 func (k *Knowledge) Schema() json.RawMessage {

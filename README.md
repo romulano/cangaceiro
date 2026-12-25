@@ -43,6 +43,9 @@ que o próprio Cangaceiro confere, baixa do GitHub e sobe no arranque se faltare
   LFI, SSRF, JWT, Kerberos, SMB, nuvem e escalonamento de privilégio. Quando falta
   uma, a **forja** cria e compila uma nova em Go — e, por regra, é obrigada a usá-la
   antes de seguir.
+- **Escrivão** — julga o que merece virar conhecimento, confere se já existe e escreve
+  o registro sem dados do alvo. Todo achado crítico ou alto passa por ele, por regra.
+  Pode ter LLM própria (perfil com papel `escrivao`).
 - **Mapa do alvo** — ativos (hosts, serviços, endpoints) e fatos descobertos viram
   um grafo que a IA usa para replanejar.
 - **Saída de rede controlada** — use proxy ou VPN por tarefa; se a saída exigida
