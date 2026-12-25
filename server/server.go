@@ -18,7 +18,6 @@ import (
 
 	"cangaceiro/agent"
 	"cangaceiro/integ"
-	"cangaceiro/intel"
 	"cangaceiro/llm"
 	"cangaceiro/ponte"
 	"cangaceiro/rag"
@@ -36,7 +35,6 @@ type Server struct {
 	Scope        func() string
 	AddScope     func(string) (string, error)
 	Token        string
-	Intel        *intel.Store
 	Notes        *agent.NoteBox
 	Tasks        *store.TaskStore
 	Profiles     *store.ProfileStore
@@ -59,7 +57,6 @@ type Server struct {
 	lastTaskID   string
 	lastLog      string
 	cancel       context.CancelFunc
-	intelBusy    bool
 	analysisBusy bool
 	taskWake     chan struct{}
 }
@@ -131,11 +128,6 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/ponte/revogar", s.handlePonteRevogar)
 	mux.HandleFunc("/api/ponte/missoes", s.handlePonteMissoes)
 	mux.HandleFunc("/api/ponte/previa", s.handlePontePrevia)
-	mux.HandleFunc("/api/intel/sources", s.handleIntelSources)
-	mux.HandleFunc("/api/intel/sources/delete", s.handleIntelDelete)
-	mux.HandleFunc("/api/intel/sources/toggle", s.handleIntelToggle)
-	mux.HandleFunc("/api/intel/refresh", s.handleIntelRefresh)
-	mux.HandleFunc("/api/intel/items", s.handleIntelItems)
 	mux.HandleFunc("/api/modificador/state", s.handleModState)
 	mux.HandleFunc("/api/modificador/chat", s.handleModChat)
 	mux.HandleFunc("/api/modificador/cancel", s.handleModCancel)
@@ -661,152 +653,6 @@ func (s *Server) handleEventsHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"lines": lines, "seq": seq})
-}
-
-type addSourceReq struct {
-	Name string   `json:"name"`
-	URL  string   `json:"url"`
-	Kind string   `json:"kind"`
-	Tags []string `json:"tags"`
-}
-
-func (s *Server) handleIntelSources(w http.ResponseWriter, r *http.Request) {
-	if s.Intel == nil {
-		writeJSON(w, 503, map[string]string{"error": "base de inteligência indisponível"})
-		return
-	}
-	switch r.Method {
-	case http.MethodGet:
-		s.mu.Lock()
-		busy := s.intelBusy
-		s.mu.Unlock()
-		ns, ni := s.Intel.Counts()
-		writeJSON(w, 200, map[string]any{
-			"sources":       s.Intel.Sources(),
-			"busy":          busy,
-			"total_sources": ns,
-			"total_items":   ni,
-		})
-	case http.MethodPost:
-		var req addSourceReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.URL) == "" {
-			writeJSON(w, 400, map[string]string{"error": "informe url (e opcionalmente name, kind, tags)"})
-			return
-		}
-		src, err := s.Intel.AddSource(req.Name, req.URL, req.Kind, req.Tags)
-		if err != nil {
-			writeJSON(w, 400, map[string]any{"error": err.Error(), "source": src})
-			return
-		}
-		writeJSON(w, 201, src)
-	default:
-		writeJSON(w, 405, map[string]string{"error": "use GET ou POST"})
-	}
-}
-
-type intelIDReq struct {
-	ID      string `json:"id"`
-	Enabled bool   `json:"enabled"`
-}
-
-func (s *Server) handleIntelDelete(w http.ResponseWriter, r *http.Request) {
-	if s.Intel == nil {
-		writeJSON(w, 503, map[string]string{"error": "base de inteligência indisponível"})
-		return
-	}
-	if r.Method != http.MethodPost {
-		writeJSON(w, 405, map[string]string{"error": "use POST"})
-		return
-	}
-	var req intelIDReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
-		writeJSON(w, 400, map[string]string{"error": "informe id"})
-		return
-	}
-	if s.Intel.DeleteSource(req.ID) {
-		writeJSON(w, 200, map[string]string{"status": "removida"})
-		return
-	}
-	writeJSON(w, 404, map[string]string{"error": "fonte não encontrada"})
-}
-
-func (s *Server) handleIntelToggle(w http.ResponseWriter, r *http.Request) {
-	if s.Intel == nil {
-		writeJSON(w, 503, map[string]string{"error": "base de inteligência indisponível"})
-		return
-	}
-	if r.Method != http.MethodPost {
-		writeJSON(w, 405, map[string]string{"error": "use POST"})
-		return
-	}
-	var req intelIDReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
-		writeJSON(w, 400, map[string]string{"error": "informe id e enabled"})
-		return
-	}
-	if s.Intel.SetEnabled(req.ID, req.Enabled) {
-		writeJSON(w, 200, map[string]string{"status": "atualizada"})
-		return
-	}
-	writeJSON(w, 404, map[string]string{"error": "fonte não encontrada"})
-}
-
-func (s *Server) handleIntelRefresh(w http.ResponseWriter, r *http.Request) {
-	if s.Intel == nil {
-		writeJSON(w, 503, map[string]string{"error": "base de inteligência indisponível"})
-		return
-	}
-	if r.Method != http.MethodPost {
-		writeJSON(w, 405, map[string]string{"error": "use POST"})
-		return
-	}
-	s.mu.Lock()
-	if s.intelBusy {
-		s.mu.Unlock()
-		writeJSON(w, 409, map[string]string{"error": "já há uma atualização em andamento"})
-		return
-	}
-	s.intelBusy = true
-	s.mu.Unlock()
-	go func() {
-		defer func() {
-			s.mu.Lock()
-			s.intelBusy = false
-			s.mu.Unlock()
-		}()
-		fmt.Fprintf(s.Hub, "\n[intel] atualizando fontes…\n")
-		added := intel.RefreshAll(context.Background(), s.Intel, func(src intel.Source, n int, err error) {
-			if err != nil {
-				fmt.Fprintf(s.Hub, "[intel] %s: erro: %v\n", src.Name, err)
-			} else {
-				fmt.Fprintf(s.Hub, "[intel] %s: +%d itens\n", src.Name, n)
-			}
-		})
-		fmt.Fprintf(s.Hub, "[intel] atualização concluída: %d itens novos\n", added)
-	}()
-	writeJSON(w, 202, map[string]string{"status": "atualização iniciada"})
-}
-
-func (s *Server) handleIntelItems(w http.ResponseWriter, r *http.Request) {
-	if s.Intel == nil {
-		writeJSON(w, 503, map[string]string{"error": "base de inteligência indisponível"})
-		return
-	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 {
-		limit = 100
-	}
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	var items []intel.Item
-	if q != "" {
-		items = s.Intel.Buscar(r.Context(), q, limit)
-	} else {
-		items = s.Intel.Items(limit)
-	}
-	if items == nil {
-		items = []intel.Item{}
-	}
-	writeJSON(w, 200, items)
 }
 
 func firstLine(s string) string {

@@ -43,9 +43,6 @@ que o próprio Cangaceiro confere, baixa do GitHub e sobe no arranque se faltare
   LFI, SSRF, JWT, Kerberos, SMB, nuvem e escalonamento de privilégio. Quando falta
   uma, a **forja** cria e compila uma nova em Go — e, por regra, é obrigada a usá-la
   antes de seguir.
-- **Inteligência de CVE sempre atualizada** — cadastre fontes (Exploit-DB, CISA KEV,
-  avisos da CISA ou as suas) e o Cangaceiro se atualiza sozinho sobre CVEs e
-  exploits novos, consultando essa base durante os testes.
 - **Mapa do alvo** — ativos (hosts, serviços, endpoints) e fatos descobertos viram
   um grafo que a IA usa para replanejar.
 - **Saída de rede controlada** — use proxy ou VPN por tarefa; se a saída exigida
@@ -70,7 +67,7 @@ outros) sem mudar nada no Cangaceiro. **Sem o arauto não há missão.**
 - GitHub: **https://github.com/romulano/arauto**
 
 ### Gaiola — memória pesquisável (RAG)
-Onde vivem **conhecimento e inteligência** e o espelho de busca das
+Onde vivem **conhecimento** e o espelho de busca das
 missões. É a memória de longo prazo que a IA consulta ao planejar e testar.
 
 - Config: `GAIOLA_URL` (ex.: `http://127.0.0.1:8081`), `GAIOLA_TOKEN` (token do
@@ -114,7 +111,7 @@ e orienta como subir à mão.
 
 Um painel no navegador para acompanhar tudo ao vivo: fila de **tarefas** isoladas,
 transcrição da IA, hipóteses em andamento, cadeia de ataque, achados, ativos,
-tráfego gravado, fatos, inteligência de CVE, perfis de LLM, proxies/VPNs, serviços
+tráfego gravado, fatos, perfis de LLM, proxies/VPNs, serviços
 que leem missões (Integração) e laudo.
 
 ## Começando

@@ -29,7 +29,7 @@ você (terminal/UI) ──▶ agente (laço ReAct) ──POST /v1/chat/completio
 - **tool/** — ferramentas do agente: `bash`, `http_request`, `read_file`/`write_file`,
   `traffic_search`/`traffic_get`, `record_fact`, `record_finding`, `add_asset`/`list_assets`,
   `ingest_scan`, `attack_paths`, `session_*` (sessões interativas),
-  `web_search`, `intel_search`, `etc_hosts`, arsenal e forja.
+  `web_search`, `etc_hosts`, arsenal e forja.
 - **shield/** — escudo anti **prompt-injection**: embrulha a saída influenciável pelo alvo
   (`bash`/`http_request`/`program_run`/`browser`/…) num envelope `<SAIDA_NAO_CONFIAVEL>` e,
   no modo `block` (padrão), censura os trechos de injeção antes de chegarem ao LLM. O texto cru
@@ -56,7 +56,6 @@ você (terminal/UI) ──▶ agente (laço ReAct) ──POST /v1/chat/completio
 - **scope/** — decide se um host está no escopo (IP/CIDR/domínio) e trava o host do gateway de LLM.
 - **proxy/** — proxy MITM de gravação (`:8788`) com CA própria em `data-tasks/ca.crt`.
 - **store/** — persistência em arquivo JSONL: tráfego, fatos, ativos, achados, tarefas, perfis.
-- **intel/** — base de inteligência de CVE/exploit alimentada por fontes RSS/Atom/JSON.
 - **netctl/** — saída de rede por proxy/VPN (falha fechado).
 - **rag/** — cliente e sincronização com a Gaiola (RAG).
 - **ponte/** — porta de leitura para serviços externos (`CANGACEIRO_PONTE_ADDR`): entrega missões
@@ -75,7 +74,6 @@ O que serve para missões futuras vive **só** na **Gaiola**, um serviço à par
 | base | onde mora | na coleção `cangaceiro` | id |
 |---|---|---|---|
 | conhecimento | Gaiola | categoria `conhecimento` (+ `conhecimento:<domínio>`) | `conhecimento:<id>` |
-| inteligência (CVEs, exploits, avisos) | Gaiola | `intel-kev`, `intel-exploit`, `intel-aviso` | `intel:<hash>` |
 | fatos e achados | cangaceiro, com espelho de busca | subcoleção isolada `missao:<task_id>` | `fato:<task>:<n>`, `achado:<task>:<n>` |
 | tarefas, status, documentos, tráfego, ativos, capacidades | cangaceiro | não vai | |
 
@@ -90,7 +88,6 @@ O que serve para missões futuras vive **só** na **Gaiola**, um serviço à par
 - Na primeira vez, a base local é migrada, conferida item a item e arquivada em `backup-pre-gaiola/`.
   O documento `sistema:cerebro` marca que a migração terminou.
 - Excluir a tarefa apaga o espelho dela; arquivar mantém. A evidência bruta do achado não sai do cangaceiro.
-- Busca de inteligência com CVE-ID é só textual (exata); o resto é híbrida.
 - A missão da busca (`mission_search` e a recuperação automática) sai da tarefa em curso, nunca do LLM.
 - Só a base padrão (`data-tasks/`) usa a Gaiola; com `-data` de outra pasta, tudo é local.
 - Estado: `GET /api/gaiola`. **Backup do conhecimento = backup do Postgres da Gaiola.**
@@ -99,7 +96,7 @@ O que serve para missões futuras vive **só** na **Gaiola**, um serviço à par
 
 `-base-url` `-token` `-model` `-scope` `-auto` `-serve` `-addr` `-web-token`
 `-workers` `-rounds` `-max-steps` `-data` `-workdir` `-programas` `-proxy`
-`-intel-refresh` `-hosts-ctfhost`
+`-hosts-ctfhost`
 `-shield` (block|mark|off) `-sandbox` `-sandbox-image` `-sandbox-net`
 `-roe` `-mcp` `-mcp-base` `-mcp-token`.
 
@@ -124,7 +121,7 @@ Variáveis de ambiente além dos flags:
 `GET /api/status`, `POST /api/mission {goal,scope}`, `POST /api/mission/cancel`,
 `GET /api/events` (SSE), `GET /api/findings|facts|assets|traffic`,
 `GET /api/report?format=md|html`, `/api/tasks*`, `/api/llm/profiles*`,
-`/api/proxies*`, `/api/vpns*`, `/api/intel/*`, `/api/programs`.
+`/api/proxies*`, `/api/vpns*`, `/api/programs`.
 
 ## Compilar e testar (sem Go instalado, via Docker)
 
@@ -181,7 +178,7 @@ em `ctf-labs/token-revogado` (`docker compose up -d --build`).
 9. Laudo determinístico (Markdown + HTML).
 10. Endurecimento: auth por token, shutdown gracioso, config em arquivo, Docker.
 
-Depois: pipeline de hipóteses, UI de tarefas, base de inteligência de CVE,
+Depois: pipeline de hipóteses, UI de tarefas,
 perfis de LLM, saída por proxy/VPN e forja de ferramentas.
 
 Endurecimento do agente e produto: escudo anti prompt-injection (shield),

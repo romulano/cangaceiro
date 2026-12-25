@@ -16,7 +16,6 @@ import (
 	"sync"
 	"testing"
 
-	"cangaceiro/intel"
 	"cangaceiro/store"
 )
 
@@ -139,21 +138,20 @@ func (a *amb) abrir(t *testing.T) error {
 	ks, err1 := store.OpenKnowledge(db, "")
 	st, err3 := store.Open(a.dir)
 	ts, err4 := store.OpenTasks(filepath.Join(a.dir, "tasks.jsonl"))
-	is, err5 := intel.Open(filepath.Join(a.dir, "intel"))
-	for _, e := range []error{err1, err3, err4, err5} {
+	for _, e := range []error{err1, err3, err4} {
 		if e != nil {
 			t.Fatal(e)
 		}
 	}
 	t.Cleanup(st.Close)
-	a.fo = Fontes{Conhecimento: ks, Inteligencia: is, Missoes: st, Tarefas: ts}
+	a.fo = Fontes{Conhecimento: ks, Missoes: st, Tarefas: ts}
 	a.g = Nova(a.url, "tk", filepath.Join(a.dir, "pend.jsonl"), a.fo, io.Discard)
 	a.g.AoMigrar = func() error {
 		a.migrou++
 		if err := store.ArquivarLocal(db, filepath.Join(a.dir, "arquivo.db")); err != nil {
 			return err
 		}
-		return is.ArquivarLocal(a.dir)
+		return nil
 	}
 	return a.g.Abrir(context.Background())
 }
@@ -206,11 +204,9 @@ func TestReconciliaNaOrdemEIdempotente(t *testing.T) {
 	a.fo.Missoes.SaveFact(store.Fact{TaskID: tk.ID, Summary: "nginx 1.18"})
 	a.fo.Missoes.SaveFinding(store.Finding{TaskID: tk.ID, Title: "painel aberto", Detail: "d", Evidence: "TEXTO-DO-ALVO"})
 	a.fo.Missoes.SaveFact(store.Fact{TaskID: "excluida", Summary: "de tarefa que não existe"})
-	it := intel.Item{Title: "CVE-2026-1 em X", Tags: []string{"kev"}, CVEs: []string{"CVE-2026-1"}, Summary: "s"}
-	a.fo.Inteligencia.SaveItems([]intel.Item{it})
 	a.sync(t)
 
-	quer := []string{"conhecimento:" + k.ID, "fato:" + tk.ID + ":1", "achado:" + tk.ID + ":1", intel.IDExterno(it), idMarcador}
+	quer := []string{"conhecimento:" + k.ID, "fato:" + tk.ID + ":1", "achado:" + tk.ID + ":1", idMarcador}
 	if strings.Join(a.f.ordem, " ") != strings.Join(quer, " ") {
 		t.Fatalf("ordem/conteúdo: %v, quero %v", a.f.ordem, quer)
 	}
@@ -230,9 +226,6 @@ func TestReconciliaNaOrdemEIdempotente(t *testing.T) {
 	if s := a.f.docs[quer[1]].Subcolecao; s != "missao:"+tk.ID {
 		t.Fatalf("subcoleção do fato: %q", s)
 	}
-	if c := a.f.docs[quer[3]].Categorias; len(c) != 1 || c[0] != store.RagIntelKEV {
-		t.Fatalf("categoria da inteligência: %v", c)
-	}
 	n := a.f.enviados
 	a.sync(t)
 	a.reabrir(t)
@@ -245,7 +238,7 @@ func TestReconciliaNaOrdemEIdempotente(t *testing.T) {
 	a.fo.Conhecimento.SetEnabled(k.ID, false)
 	a.fo.Tarefas.Delete(tk.ID)
 	a.sync(t)
-	if a.base() != 2 || a.f.docs[quer[0]].Subcolecao != subDesativados {
+	if a.base() != 1 || a.f.docs[quer[0]].Subcolecao != subDesativados {
 		t.Fatalf("depois de desligar/excluir: %v", a.f.docs)
 	}
 	a.reabrir(t)
@@ -257,8 +250,6 @@ func TestReconciliaNaOrdemEIdempotente(t *testing.T) {
 func TestReabreSoComAGaiola(t *testing.T) {
 	a := montar(t)
 	k := a.fo.Conhecimento.Add(store.Knowledge{Title: "IDOR", Category: "idor", Tags: []string{"a"}, Trigger: "g", Technique: "nulo\x00aqui", SourceURL: "https://x", Severity: "high", Enabled: true})
-	a.fo.Inteligencia.SaveItems([]intel.Item{{Title: "aviso", URL: "https://y", Summary: "s", Published: "2026", CVEs: []string{"CVE-2026-2"}}})
-	it := a.fo.Inteligencia.Items(0)[0]
 	a.sync(t)
 
 	a.dir = t.TempDir() // outra máquina, sem nada local
@@ -266,11 +257,8 @@ func TestReabreSoComAGaiola(t *testing.T) {
 	k.Technique = "nulo aqui"
 	k2, _ := a.fo.Conhecimento.Get(k.ID)
 	k2.Domain = k.Domain
-	if !reflect.DeepEqual(k, k2) || !reflect.DeepEqual(it, a.fo.Inteligencia.Items(0)[0]) {
+	if !reflect.DeepEqual(k, k2) {
 		t.Fatalf("não voltou igual:\n%+v\n%+v", k, k2)
-	}
-	if n := a.fo.Inteligencia.SaveItems([]intel.Item{{Title: "aviso", URL: "https://y"}}); n != 0 {
-		t.Fatal("coletar de novo o mesmo item não pode duplicar")
 	}
 }
 
@@ -280,8 +268,6 @@ func TestMigraBaseLocal(t *testing.T) {
 	ks, _ := store.OpenKnowledge(db, "")
 	k := ks.Add(store.Knowledge{Title: "local", Technique: "t", Source: "teste", Enabled: true})
 	db.Close()
-	is, _ := intel.Open(filepath.Join(a.dir, "intel"))
-	is.SaveItems([]intel.Item{{Title: "exploit", URL: "https://z", Tags: []string{"exploit"}}})
 
 	// Interrompida: a Gaiola recusa um item, então nada local pode ser arquivado.
 	a.f.recusa = "conhecimento:" + k.ID
@@ -295,19 +281,19 @@ func TestMigraBaseLocal(t *testing.T) {
 		t.Fatal("a base local tinha de continuar disponível")
 	}
 	a.sync(t)
-	if a.migrou != 1 || a.base() != 2 {
+	if a.migrou != 1 || a.base() != 1 {
 		t.Fatalf("migrou=%d docs=%d", a.migrou, a.base())
 	}
 	db2, _ := store.OpenDB(filepath.Join(a.dir, "c.db"))
 	defer db2.Close()
 	var n int
 	db2.QueryRow(`SELECT count(*) FROM knowledge`).Scan(&n)
-	if _, err := os.Stat(filepath.Join(a.dir, "intel", "intel_items.jsonl")); n != 0 || err == nil {
-		t.Fatalf("sobrou base local: %d linhas, intel=%v", n, err)
+	if n != 0 {
+		t.Fatalf("sobrou base local: %d linhas", n)
 	}
 	a.reabrir(t)
 	a.sync(t)
-	if a.migrou != 1 || len(a.fo.Conhecimento.List()) != 1 || len(a.fo.Inteligencia.Items(0)) != 1 {
+	if a.migrou != 1 || len(a.fo.Conhecimento.List()) != 1 {
 		t.Fatal("depois de migrar, a base tem de vir da Gaiola")
 	}
 }
@@ -357,15 +343,6 @@ func TestRegistroFaltandoNaoApaga(t *testing.T) {
 	a.f.docs["conhecimento:"+k.ID] = d
 	if a.abrir(t) == nil {
 		t.Fatal("documento sem registro tem de impedir a abertura, não sumir")
-	}
-}
-
-func TestIntelPorCVEUsaBuscaExata(t *testing.T) {
-	a := montar(t)
-	a.fo.Inteligencia.SaveItems([]intel.Item{{Title: "falha", CVEs: []string{"CVE-2026-7777"}}})
-	a.sync(t)
-	if h := a.fo.Inteligencia.Buscar(context.Background(), "tem exploit para cve-2026-7777?", 5); len(h) != 1 || a.f.modo != "textual" {
-		t.Fatalf("hits=%v modo=%q", h, a.f.modo)
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"cangaceiro/intel"
 	"cangaceiro/store"
 )
 
@@ -27,7 +26,6 @@ const (
 // Fontes são os stores ligados à Gaiola.
 type Fontes struct {
 	Conhecimento *store.KnowledgeStore
-	Inteligencia *intel.Store
 	Missoes      *store.Store
 	Tarefas      *store.TaskStore
 }
@@ -36,7 +34,6 @@ type Fontes struct {
 type Estado struct {
 	Ligada        bool   `json:"ligada"`
 	Conhecimento  int    `json:"conhecimento"`
-	Inteligencia  int    `json:"inteligencia"`
 	Missao        int    `json:"missao"`
 	Pendentes     int    `json:"pendentes"`
 	Sincronizacao string `json:"ultima_sincronizacao,omitempty"`
@@ -44,8 +41,8 @@ type Estado struct {
 	ErroBusca     string `json:"erro_busca,omitempty"`
 }
 
-// Gaiola implementa store.Rag. Conhecimento e inteligência vivem SÓ nela: são
-// lidos ao subir (Abrir) e mantidos em memória. Fatos e achados são da missão, ficam nos
+// Gaiola implementa store.Rag. O conhecimento vive SÓ nela: é
+// lido ao subir (Abrir) e mantido em memória. Fatos e achados são da missão, ficam nos
 // arquivos locais e aqui têm um espelho de busca, isolado por tarefa.
 //
 // Toda gravação RECONCILIA: compara o que deveria estar lá com o livro (o que está) e envia
@@ -226,12 +223,6 @@ func (g *Gaiola) fases() []fase {
 			}
 			return
 		}},
-		{"inteligência", []string{store.RagIntel}, func() (out []documento) {
-			for _, it := range g.fontes.Inteligencia.Items(0) {
-				out = append(out, docIntel(it))
-			}
-			return
-		}},
 	}
 }
 
@@ -243,8 +234,8 @@ func hashDoc(d documento) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Reconciliar deixa a coleção igual aos stores, na ordem conhecimento → missões →
-// inteligência. É idempotente; numa falha, a próxima passada retoma de onde parou.
+// Reconciliar deixa a coleção igual aos stores, na ordem conhecimento → missões.
+// É idempotente; numa falha, a próxima passada retoma de onde parou.
 func (g *Gaiola) Reconciliar(ctx context.Context) error {
 	g.syncMu.Lock()
 	defer g.syncMu.Unlock()
@@ -387,13 +378,11 @@ func (g *Gaiola) anotarSync(livro map[string]enviado, pendentes int, err error) 
 // contar atualiza os números do painel. Exige g.mu.
 func (g *Gaiola) contar(livro map[string]enviado, pendentes int) {
 	e := &g.estado
-	e.Conhecimento, e.Inteligencia, e.Missao, e.Pendentes = 0, 0, 0, pendentes
+	e.Conhecimento, e.Missao, e.Pendentes = 0, 0, pendentes
 	for id := range livro {
 		switch {
 		case temPrefixo(id, []string{store.RagConhecimento}):
 			e.Conhecimento++
-		case temPrefixo(id, []string{store.RagIntel}):
-			e.Inteligencia++
 		default:
 			e.Missao++
 		}

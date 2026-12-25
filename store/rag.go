@@ -14,11 +14,6 @@ const (
 	RagConhecimento = "conhecimento"
 	RagFato         = "fato"
 	RagAchado       = "achado"
-
-	RagIntel        = "intel"
-	RagIntelKEV     = "intel-kev"
-	RagIntelExploit = "intel-exploit"
-	RagIntelAviso   = "intel-aviso"
 )
 
 // RagConsulta é um pedido de busca. Missao é preenchida pelo CÓDIGO (tarefa em curso),
@@ -34,7 +29,7 @@ type RagConsulta struct {
 	SoRelevante bool
 }
 
-// Rag é a Gaiola. Para conhecimento e inteligência ela é a ÚNICA base: os
+// Rag é a Gaiola. Para conhecimento ela é a ÚNICA base: os
 // stores guardam em memória o que leram dela. Para fatos e achados é um espelho de busca.
 // Buscar devolve ids externos ("conhecimento:<id>") por relevância; erro = Gaiola fora,
 // e quem chama procura no que já está em memória.

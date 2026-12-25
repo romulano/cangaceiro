@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strings"
 
-	"cangaceiro/intel"
 	"cangaceiro/store"
 )
 
@@ -20,7 +19,7 @@ var (
 	reTarefa    = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,100}$`)
 
 	reservadas = map[string]bool{
-		store.RagConhecimento: true, store.RagFato: true, store.RagAchado: true, store.RagIntel: true,
+		store.RagConhecimento: true, store.RagFato: true, store.RagAchado: true,
 	}
 )
 
@@ -36,7 +35,7 @@ func categorias(base, dominio string, livres ...string) []string {
 			t = t[:63]
 		}
 		raiz, _, _ := strings.Cut(t, ":")
-		if t == "" || seen[t] || reservadas[raiz] || strings.HasPrefix(raiz, "intel-") {
+		if t == "" || seen[t] || reservadas[raiz] {
 			continue
 		}
 		seen[t] = true
@@ -143,19 +142,4 @@ func docAchado(f store.Finding) documento {
 		Categorias: []string{store.RagAchado},
 		Metadados:  map[string]any{"alvo": corta(f.Target, 500), "severidade": f.Severity, "quando": f.Time},
 	}
-}
-
-func docIntel(it intel.Item) documento {
-	d := documento{
-		IDExterno: intel.IDExterno(it),
-		Titulo:    corta(it.Title, maxTitulo),
-		Texto: texto("", it.Title, "CVEs: ", strings.Join(it.CVEs, ", "), "", it.Summary,
-			"Fonte: ", it.Source, "Palavras-chave: ", strings.Join(it.Tags, ", ")),
-		Categorias: []string{intel.Categoria(it)},
-		Metadados:  map[string]any{"cves": it.CVEs, "publicado": it.Published, "fonte": it.Source, "registro": registro(it)},
-	}
-	if u := strings.TrimSpace(it.URL); u != "" {
-		d.FonteURL = &u
-	}
-	return d
 }

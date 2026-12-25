@@ -234,7 +234,6 @@ tr:hover td{background:var(--accent)}
 
 .inp{width:100%;height:32px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);padding:0 10px;font-size:12.5px;font-family:inherit;outline:none;margin-top:6px}
 .inp:focus{border-color:var(--info)}
-.intel-addform .row{display:flex;gap:8px;max-width:none;margin-top:8px;align-items:center;flex-wrap:wrap}
 .ibtn{height:32px;padding:0 14px;border:1px solid transparent;border-radius:8px;background:var(--primary);color:var(--primary-fg);font-weight:600;cursor:pointer;font-size:12.5px}
 .ibtn:hover{filter:brightness(1.05)}
 .ibtn.ghost{background:transparent;color:var(--fg);border-color:var(--border)}
@@ -246,28 +245,12 @@ tr:hover td{background:var(--accent)}
 .mtitle{font-weight:700;font-size:14px;margin-bottom:8px}
 .mbody{font-size:13px;line-height:1.5;white-space:pre-wrap;user-select:text;color:var(--fg);max-height:60vh;overflow:auto}
 .mbtns{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
-.srcrow{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed var(--border)}
-.srcrow:last-child{border-bottom:none}
-.srcmain{display:flex;gap:10px;align-items:flex-start}
-.srcname{font-size:13px;font-weight:600;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.srcurl{font-size:11px;color:var(--muted-fg);word-break:break-all;margin-top:1px}
-.srcstat{font-size:11px;margin-top:2px}
 .sw{position:relative;display:inline-block;width:34px;height:20px;flex:0 0 auto;margin-top:2px}
 .sw input{opacity:0;width:0;height:0}
 .sw span{position:absolute;inset:0;background:var(--muted);border:1px solid var(--border);border-radius:999px;transition:.15s;cursor:pointer}
 .sw span:before{content:"";position:absolute;width:14px;height:14px;left:2px;top:2px;background:#fff;border-radius:50%;transition:.15s}
 .sw input:checked+span{background:var(--info);border-color:transparent}
 .sw input:checked+span:before{transform:translateX(14px)}
-.intel-items{max-height:64vh;overflow:auto;margin-top:8px}
-.itm{padding:8px 0;border-bottom:1px solid var(--border)}
-.itm:last-child{border-bottom:none}
-.itmtitle{font-size:13px;font-weight:600}
-.itmtitle a{color:var(--fg)}
-.itmtitle a:hover{text-decoration:underline}
-.cves{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
-.cve{font-family:var(--mono);font-size:10.5px;padding:1px 6px;border-radius:5px;background:color-mix(in srgb,var(--crit) 14%,transparent);color:var(--crit);border:1px solid color-mix(in srgb,var(--crit) 30%,transparent)}
-.itmmeta{font-size:11px}
-.itmsum{font-size:12px;color:var(--muted-fg);margin-top:3px}
 
 .chatwrap{display:grid;grid-template-columns:17rem minmax(0,1fr);height:100%;min-width:0;max-width:100%}
 .rail{border-right:1px solid var(--border);overflow:auto;padding:8px 6px;background:var(--card)}
@@ -507,7 +490,6 @@ const S={
   goal: '',
   lanes:{}, order:[], steps:[], current:'planner', filter:null,
   plan:[], rawlines:[], findings:[], assets:[], facts:[], traffic:[],
-  intel:{sources:[],items:[],busy:false},
   proxies:[], vpns:[], programs:[], proxyActive:'', vpnActive:'',
   tasks:[], profiles:[], skills:[], knowledge:[], inConns:[], inCatalog:[], inLookup:null, inWarn:[], tasksPending:0, curTaskId:'', curTaskGoal:'', noteDraft:'',
   nav:'tasks', openTaskId:'', openTask:null, streamTaskId:'', archive:{},
@@ -551,7 +533,7 @@ const TABS=[
   ['activity','Atividade'],['console','Console'],['findings','Achados'],
   ['assets','Ativos'],['traffic','Tráfego'],['facts','Fatos'],
   ['coverage','Cobertura'],['gate','Portão'],['retests','Re-testes'],
-  ['intel','Inteligência'],['report','Laudo'],
+  ['report','Laudo'],
 ];
 let activeTab='transcript';
 function buildTabs(){
@@ -763,7 +745,7 @@ function classify(raw){
   const tag=line.match(/^\[(w\d+|[a-z0-9]+)\]\s?(.*)$/);
   let body=line, tagged=false;
   if(tag){laneId=tag[1];body=tag[2];tagged=true;}
-  if(tag&&(tag[1]==='tarefa'||tag[1]==='operador'||tag[1]==='intel'||tag[1]==='forja'||tag[1]==='rede'||tag[1]==='cangaceiro'||tag[1]==='escopo'))return null;
+  if(tag&&(tag[1]==='tarefa'||tag[1]==='operador'||tag[1]==='forja'||tag[1]==='rede'||tag[1]==='cangaceiro'||tag[1]==='escopo'))return null;
 
   if(m=body.match(/━━\s*rodada\s+(\d+)\/(\d+)/)){S.round=+m[1];S.total=+m[2];S.current='planner';
     return {kind:'divider',lane:'planner',text:`rodada ${m[1]}/${m[2]}`};}
@@ -848,7 +830,6 @@ function routeLine(raw){
   let m; const tag=line.match(/^\[([^\]]+)\]\s?(.*)$/); let body=line, tg=null;
   if(tag){tg=tag[1];body=tag[2];}
   if(tg==='operador'){ push('geral',{role:'system',kind:'note',text:'✓ recebido pelo cangaceiro: '+body}); return; }
-  if(tg==='intel'){ return; }
   if(tg==='forja'){ const kind=body.startsWith('✓')?'done':(body.startsWith('✗')?'error':'note'); push('forja',{role:'system',kind,text:body}); lineDirty.add('forja'); return; }
   if(tg==='rede'){ push('geral',{role:'system',kind:'note',text:'rede · '+body}); lineDirty.add('geral'); return; }
   if(tg==='cangaceiro'){ push('geral',{role:'system',kind:'final',ok:true,text:body}); lineDirty.add('geral'); return; }
@@ -1003,7 +984,6 @@ function render(){
   else if(v==='coverage')renderCoverage(vv);
   else if(v==='gate')renderGate(vv);
   else if(v==='retests')renderRetests(vv);
-  else if(v==='intel')renderIntel(vv);
   else if(v==='report')renderReport(vv);
 }
 
@@ -1679,122 +1659,6 @@ function renderReport(vv){
   if(pr)pr.onclick=function(){ try{ fr.contentWindow.focus(); fr.contentWindow.print(); }catch(e){ window.open('/api/report'+q,'_blank'); } };
 }
 
-async function renderIntel(vv){
-  vv.innerHTML=`<div class="grid cards" style="grid-template-columns:minmax(300px,1fr) minmax(320px,1.4fr)">
-    <div class="card">
-      <h3>Fontes</h3>
-      <div class="muted" id="intel-totals">carregando…</div>
-      <div class="intel-addform">
-        <input id="intel-url" class="inp" placeholder="URL da fonte (RSS/Atom/JSON/HTML)"/>
-        <input id="intel-name" class="inp" placeholder="nome (opcional)"/>
-        <div class="row" style="margin-top:6px">
-          <select id="intel-kind" class="inp" style="width:auto;flex:0 0 auto;margin-top:0">
-            <option value="auto">auto-detectar</option>
-            <option value="rss">RSS</option><option value="atom">Atom</option>
-            <option value="json">JSON</option><option value="html">HTML</option>
-          </select>
-          <input id="intel-tags" class="inp" style="margin-top:0" placeholder="tags (vírgula, opcional)"/>
-        </div>
-        <div class="row">
-          <button class="ibtn" id="intel-add">adicionar fonte</button>
-          <button class="ibtn ghost" id="intel-refresh">atualizar agora</button>
-          <span id="intel-busy" class="muted" style="font-size:11px"></span>
-        </div>
-      </div>
-      <div id="intel-sources"></div>
-    </div>
-    <div class="card">
-      <h3>Itens coletados</h3>
-      <input id="intel-q" class="inp" placeholder="buscar: produto, versão, CVE-ID (ex.: litellm, CVE-2025-32463)…"/>
-      <div id="intel-items" class="intel-items"></div>
-    </div>
-  </div>
-  <div class="note" style="margin-top:12px">Diferencial em relação ao ARTEX: base <b>local</b> de CVEs/exploits, alimentada pelas fontes que você cadastra e atualizada em segundo plano. Durante a missão o agente consulta via a ferramenta <span class="mono">intel_search</span>. Um casamento aqui é <b>pista</b> — a confirmação vem de disparar no alvo dentro do escopo.</div>`;
-  $('#intel-add').onclick=addIntelSource;
-  $('#intel-refresh').onclick=refreshIntel;
-  $('#intel-url').onkeydown=e=>{if(e.key==='Enter')addIntelSource();};
-  $('#intel-q').oninput=debounce(loadIntelItems,250);
-  await Promise.all([loadIntelSources(),loadIntelItems()]);
-}
-async function loadIntelSources(){
-  try{
-    const d=await api('/api/intel/sources');
-    S.intel.sources=d.sources||[]; S.intel.busy=!!d.busy;
-    const tot=$('#intel-totals'); if(tot)tot.textContent=`${d.total_sources} fonte(s) · ${d.total_items} item(ns)`+(d.busy?' · atualizando…':'');
-    const b=$('#intel-busy'); if(b)b.textContent=d.busy?'atualizando…':'';
-    renderIntelSources();
-  }catch(e){ const tot=$('#intel-totals'); if(tot)tot.textContent='erro ao carregar fontes'; }
-}
-function renderIntelSources(){
-  const el=$('#intel-sources'); if(!el)return;
-  const ss=S.intel.sources;
-  if(!ss.length){el.innerHTML='<div class="muted" style="margin-top:10px">nenhuma fonte cadastrada — adicione uma acima</div>';return;}
-  el.innerHTML=ss.map(s=>`<div class="srcrow">
-    <div class="srcmain">
-      <label class="sw"><input type="checkbox" ${s.enabled?'checked':''} data-toggle="${esc(s.id)}"/><span></span></label>
-      <div>
-        <div class="srcname">${esc(s.name)} <span class="badge sev-info">${esc(s.kind)}</span></div>
-        <div class="srcurl">${esc(s.url)}</div>
-        <div class="muted srcstat">${esc(s.last_status||'nunca atualizada')}${s.item_count?` · ${s.item_count} no total`:''}</div>
-      </div>
-    </div>
-    <button class="iconbtn danger" data-del="${esc(s.id)}" title="remover fonte">✕</button>
-  </div>`).join('');
-  $$('[data-toggle]',el).forEach(c=>c.onchange=()=>toggleIntelSource(c.dataset.toggle,c.checked));
-  $$('[data-del]',el).forEach(b=>b.onclick=()=>deleteIntelSource(b.dataset.del));
-}
-async function loadIntelItems(){
-  const qe=$('#intel-q'); const q=(qe&&qe.value.trim())||'';
-  try{
-    const items=await api('/api/intel/items?limit=120'+(q?('&q='+encodeURIComponent(q)):''));
-    S.intel.items=items||[];
-    const el=$('#intel-items'); if(!el)return;
-    if(!S.intel.items.length){el.innerHTML='<div class="muted" style="margin-top:10px">'+(q?'nada encontrado para essa busca':'nenhum item ainda — cadastre fontes e clique em “atualizar agora”')+'</div>';return;}
-    el.innerHTML=S.intel.items.map(it=>`<div class="itm">
-      <div class="itmtitle">${(it.url&&/^https?:\/\//i.test(it.url))?`<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>`:esc(it.title)}</div>
-      ${(it.cves&&it.cves.length)?`<div class="cves">${it.cves.map(c=>`<span class="cve">${esc(c)}</span>`).join('')}</div>`:''}
-      <div class="muted itmmeta">${esc(it.source||'')}${it.published?' · '+esc(it.published):''}</div>
-      ${it.summary?`<div class="itmsum">${esc(it.summary)}</div>`:''}
-    </div>`).join('');
-  }catch(e){ const el=$('#intel-items'); if(el)el.innerHTML='<div class="muted">erro ao carregar itens</div>'; }
-}
-async function addIntelSource(){
-  const u=$('#intel-url'); const url=u.value.trim(); if(!url){u.focus();return;}
-  const body={url,name:$('#intel-name').value.trim(),kind:$('#intel-kind').value,
-    tags:$('#intel-tags').value.split(',').map(x=>x.trim()).filter(Boolean)};
-  try{
-    const r=await fetch('/api/intel/sources',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    if(!r.ok){const j=await r.json().catch(()=>({}));showAlert('não adicionou: '+(j.error||r.status));return;}
-    $('#intel-url').value='';$('#intel-name').value='';$('#intel-tags').value='';
-    await loadIntelSources();
-  }catch(e){showAlert('erro: '+e.message);}
-}
-async function toggleIntelSource(id,enabled){
-  await fetch('/api/intel/sources/toggle',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,enabled})}).catch(()=>{});
-  loadIntelSources();
-}
-function deleteIntelSource(id){
-  showConfirm('Remover esta fonte? (os itens já coletados permanecem)', async ()=>{
-    await fetch('/api/intel/sources/delete',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})}).catch(()=>{});
-    loadIntelSources();
-  }, {danger:true, yesLabel:'Remover'});
-}
-async function refreshIntel(){
-  const b=$('#intel-busy'); if(b)b.textContent='atualizando…';
-  const r=await fetch('/api/intel/refresh',{method:'POST',credentials:'same-origin'}).catch(()=>null);
-  if(r&&r.status===409&&b)b.textContent='já há atualização em andamento…';
-  let tries=0;
-  const t=setInterval(async()=>{
-    tries++;
-    const d=await api('/api/intel/sources').catch(()=>null);
-    if(d){
-      S.intel.sources=d.sources||[]; renderIntelSources();
-      const tot=$('#intel-totals'); if(tot)tot.textContent=`${d.total_sources} fonte(s) · ${d.total_items} item(ns)`+(d.busy?' · atualizando…':'');
-      if(!d.busy){clearInterval(t); if(b)b.textContent=''; loadIntelItems();}
-    }
-    if(tries>80){clearInterval(t); if(b)b.textContent='';}
-  },1500);
-}
 function debounce(fn,ms){let t;return(...a)=>{clearTimeout(t);t=setTimeout(()=>fn.apply(null,a),ms);};}
 
 function emptyHtml(ic,t){return `<div class="empty"><div class="big">${ic}</div><div>${esc(t)}</div></div>`;}

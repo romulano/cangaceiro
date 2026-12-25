@@ -27,7 +27,6 @@ import (
 	"cangaceiro/broker"
 	"cangaceiro/guard"
 	"cangaceiro/integ"
-	"cangaceiro/intel"
 	"cangaceiro/llm"
 	"cangaceiro/mcp"
 	"cangaceiro/netctl"
@@ -166,7 +165,6 @@ func main() {
 		ponteAddr   = flag.String("ponte-addr", env("CANGACEIRO_PONTE_ADDR", ""), "endereço(s) IP:porta, separados por vírgula, onde serviços externos LEEM missões encerradas (com -serve); vazio = desligado")
 		workers     = flag.Int("workers", atoiDefault(env("CANGACEIRO_WORKERS", "3"), 3), "workers em paralelo por rodada numa missão")
 		rounds      = flag.Int("rounds", atoiDefault(env("CANGACEIRO_RONDAS", "8"), 8), "rodadas de replanejamento (planner) por missão")
-		intelEvery  = flag.String("intel-refresh", env("CANGACEIRO_INTEL_REFRESH", "6h"), "intervalo de atualização das fontes de inteligência (ex.: 6h, 30m; 0 = desligado)")
 		webToken    = flag.String("web-token", env("CANGACEIRO_WEB_TOKEN", ""), "token de acesso à UI/API (com -serve); vazio = gerado automaticamente")
 		modDir      = flag.String("mod-dir", env("CANGACEIRO_MOD_DIR", "."), "raiz do código que a aba Modificador pode alterar e buildar; defina CANGACEIRO_MOD_DIR no .env (default: diretório atual)")
 		hostsCtf    = flag.String("hosts-ctfhost", env("CANGACEIRO_HOSTS_CTFHOST", "./programas/ctfHost/ctfHost"), "caminho do helper setuid 'ctfHost' (edita /etc/hosts sem senha); vazio desliga a ferramenta etc_hosts")
@@ -210,13 +208,6 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
-
-	intelStore, err := intel.Open(filepath.Join(*dataDir, "intel"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "não abri a base de inteligência:", err)
-		os.Exit(1)
-	}
-	seedIntelSources(intelStore)
 
 	taskStore, err := store.OpenTasks(filepath.Join(*dataDir, "tasks.jsonl"))
 	if err != nil {
@@ -293,7 +284,7 @@ func main() {
 	default:
 		url := env("GAIOLA_URL", "http://127.0.0.1:8080")
 		gaiola = rag.Nova(url, gaiolaTok, pendente, rag.Fontes{
-			Conhecimento: knowledgeStore, Inteligencia: intelStore, Missoes: st, Tarefas: taskStore,
+			Conhecimento: knowledgeStore, Missoes: st, Tarefas: taskStore,
 		}, os.Stderr)
 		gaiola.AoMigrar = func() error {
 			dir := filepath.Join(*dataDir, "backup-pre-gaiola", time.Now().Format("20060102-150405"))
@@ -303,7 +294,7 @@ func main() {
 			if err := store.ArquivarLocal(db, filepath.Join(dir, "cangaceiro.db")); err != nil {
 				return err
 			}
-			return intelStore.ArquivarLocal(dir)
+			return nil
 		}
 		if err := gaiola.Abrir(context.Background()); err != nil {
 			fmt.Fprintln(os.Stderr, "não abri a Gaiola em "+url+", onde vive o conhecimento:", err)
@@ -389,7 +380,6 @@ func main() {
 	reg.Add(&tool.ListAssets{Store: st})
 	reg.Add(&tool.IngestScan{Store: st, WorkDir: absWork})
 	reg.Add(&tool.AttackPaths{Store: st})
-	reg.Add(tool.NewIntelSearch(intelStore))
 	knowledgeTool := &tool.Knowledge{Store: knowledgeStore}
 	reg.Add(knowledgeTool)
 	integrationHub := integ.New(integrationStore)
@@ -529,14 +519,13 @@ func main() {
 			token = genToken()
 		}
 		runServer(*addr, proxyURL, token, &scopeDesc, *autoApprove, &serverDeps{
-			client: client, reg: reg, g: g, st: st, hub: hub, intel: intelStore,
+			client: client, reg: reg, g: g, st: st, hub: hub,
 			tasks: taskStore, profiles: profileStore, settings: settingsStore,
 			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, gaiola: gaiola, gaiolaTok: gaiolaTok, integrations: integrationHub, ponte: ponte.Nova(ponte.Fonte{Store: st, Tasks: taskStore}, store.OpenPonte(db), os.Stderr), ponteAddr: *ponteAddr, knowledgeTool: knowledgeTool, forge: forgeTool, shield: shd, brk: brk, roeDesc: roeDesc, progsDir: absProgs,
 			baseURL: *baseURL, maxSteps: *maxSteps, workers: *workers, rounds: *rounds, compactK: *compactK,
-			intelEvery: parseDurDefault(*intelEvery, 6*time.Hour),
-			modDir:     *modDir,
-			dataDir:    absData,
-			workDir:    absWork,
+			modDir:  *modDir,
+			dataDir: absData,
+			workDir: absWork,
 		})
 		return
 	}
@@ -558,7 +547,7 @@ func main() {
 	if *autoApprove {
 		fmt.Println("\033[31m⚠ auto-aprovação LIGADA: toda ferramenta roda sem perguntar (o escopo ainda é respeitado).\033[0m")
 	}
-	fmt.Println("Comandos: /missao <objetivo>, /escopo [alvos], /fontes, /intel <busca>, /trafego [host], /achados, /limpar, /sair, /ajuda.")
+	fmt.Println("Comandos: /missao <objetivo>, /escopo [alvos], /trafego [host], /achados, /limpar, /sair, /ajuda.")
 
 	for {
 		fmt.Print("\n\033[36mvocê>\033[0m ")
@@ -592,12 +581,6 @@ func main() {
 			continue
 		case strings.HasPrefix(input, "/trafego"):
 			printTraffic(st, strings.TrimSpace(strings.TrimPrefix(input, "/trafego")))
-			continue
-		case strings.HasPrefix(input, "/fontes"):
-			handleFontes(ctx, intelStore, strings.TrimSpace(strings.TrimPrefix(input, "/fontes")))
-			continue
-		case strings.HasPrefix(input, "/intel"):
-			handleIntel(intelStore, strings.TrimSpace(strings.TrimPrefix(input, "/intel")))
 			continue
 		case strings.HasPrefix(input, "/escopo"):
 			rest := strings.TrimSpace(strings.TrimPrefix(input, "/escopo"))
@@ -650,8 +633,6 @@ func main() {
 			fmt.Println("Chat: converse normalmente; o agente propõe ações e você aprova.")
 			fmt.Println("/missao <objetivo>: executa autônomo (planner→worker) dentro do escopo.")
 			fmt.Println("/escopo [alvos]: mostra/define o escopo. /trafego, /achados, /limpar, /sair.")
-			fmt.Println("/fontes: lista fontes de inteligência; /fontes add <url> [nome]; /fontes atualizar; /fontes rm <id>.")
-			fmt.Println("/intel <busca>: consulta a base local de CVEs/exploits das fontes.")
 			continue
 		}
 
@@ -800,7 +781,6 @@ type serverDeps struct {
 	g             *guard.Guard
 	st            *store.Store
 	hub           *server.Hub
-	intel         *intel.Store
 	tasks         *store.TaskStore
 	profiles      *store.ProfileStore
 	settings      *store.SettingsStore
@@ -828,7 +808,6 @@ type serverDeps struct {
 	workers       int
 	rounds        int
 	compactK      int
-	intelEvery    time.Duration
 }
 
 func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool, d *serverDeps) {
@@ -873,7 +852,7 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 		fmt.Fprintf(d.hub, "\033[36m[escopo]\033[0m + %s (auto)\n", joined)
 	}
 	srv := &server.Server{
-		Store: d.st, Hub: d.hub, Token: token, Intel: d.intel, Notes: noteBox,
+		Store: d.st, Hub: d.hub, Token: token, Notes: noteBox,
 		Tasks: d.tasks, Profiles: d.profiles, Client: d.client, Settings: d.settings,
 		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Gaiola: d.gaiola, Integrations: d.integrations, Ponte: d.ponte, ProgsDir: d.progsDir,
 		Scope: getScope,
@@ -1057,28 +1036,6 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	if d.intel != nil {
-		go func() {
-			if n := intel.RefreshAll(ctx, d.intel, nil); n > 0 {
-				fmt.Fprintf(d.hub, "\033[90m[intel] atualização inicial: %d itens novos\033[0m\n", n)
-			}
-			if d.intelEvery <= 0 {
-				return
-			}
-			tk := time.NewTicker(d.intelEvery)
-			defer tk.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-tk.C:
-					n := intel.RefreshAll(ctx, d.intel, nil)
-					fmt.Fprintf(d.hub, "\033[90m[intel] atualização periódica: %d itens novos\033[0m\n", n)
-				}
-			}
-		}()
-	}
 
 	httpSrv := &http.Server{Addr: addr, Handler: srv.Routes()}
 	d.integrations.StartAuto(10 * time.Minute)
@@ -1370,25 +1327,6 @@ func atoiDefault(s string, def int) int {
 	return def
 }
 
-func parseDurDefault(s string, def time.Duration) time.Duration {
-	if s == "0" || s == "" {
-		return 0
-	}
-	if d, err := time.ParseDuration(s); err == nil {
-		return d
-	}
-	return def
-}
-
-func seedIntelSources(is *intel.Store) {
-	if len(is.Sources()) > 0 {
-		return
-	}
-	is.AddSource("Exploit-DB (novos exploits)", "https://www.exploit-db.com/rss.xml", "rss", []string{"exploit"})
-	is.AddSource("CISA KEV (explorados ativamente)", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", "json", []string{"cve", "kev"})
-	is.AddSource("CISA — todos os advisories", "https://www.cisa.gov/cybersecurity-advisories/all.xml", "rss", []string{"cve", "advisory"})
-}
-
 func seedLLMProfile(ps *store.ProfileStore, baseURL, token, model string) {
 	if ps.Count() > 0 {
 		return
@@ -1523,7 +1461,7 @@ Liste cada dependência+versão com ` + "`add_asset`" + ` type=tech.
 
 ## 2. Dependências VULNERÁVEIS conhecidas
 Para cada dependência versionada, ` + "`web_search`" + ` o advisory/CVE (OSV, GHSA, NVD) e o arsenal
-(` + "`cvecheck`" + `/` + "`intel_search`" + `). Versão casada é PISTA, não prova: confirme que o caminho vulnerável é
+(` + "`cvecheck`" + `). Versão casada é PISTA, não prova: confirme que o caminho vulnerável é
 ALCANÇÁVEL e DISPARE (como no playbook da classe). Sem disparo, é inferred.
 
 ## 3. Typosquatting / dependency-confusion
@@ -2015,103 +1953,6 @@ func seedKnowledge(ks *store.KnowledgeStore) {
 		k.Enabled = true
 		ks.Add(k)
 	}
-}
-
-func handleFontes(ctx context.Context, is *intel.Store, rest string) {
-	fields := strings.Fields(rest)
-	if len(fields) == 0 {
-		srcs := is.Sources()
-		if len(srcs) == 0 {
-			fmt.Println("(sem fontes — /fontes add <url> [nome])")
-			return
-		}
-		fmt.Printf("Fontes de inteligência (%d):\n", len(srcs))
-		for _, s := range srcs {
-			st := "on"
-			if !s.Enabled {
-				st = "off"
-			}
-			fmt.Printf("  [%s] %s  %s\n       %s · %s · últ.: %s\n", st, s.ID, s.Name, s.URL, s.Kind, firstNonEmptyS(s.LastStatus, "nunca"))
-		}
-		return
-	}
-	switch fields[0] {
-	case "add":
-		if len(fields) < 2 {
-			fmt.Println("uso: /fontes add <url> [nome]")
-			return
-		}
-		name := ""
-		if len(fields) > 2 {
-			name = strings.Join(fields[2:], " ")
-		}
-		src, err := is.AddSource(name, fields[1], "auto", nil)
-		if err != nil {
-			fmt.Println("erro:", err)
-			return
-		}
-		fmt.Printf("fonte adicionada: %s (%s). Atualizando…\n", src.Name, src.ID)
-		n, err := intel.RefreshOne(ctx, is, src.ID)
-		if err != nil {
-			fmt.Println("  atualização falhou:", err)
-		} else {
-			fmt.Printf("  %d itens novos.\n", n)
-		}
-	case "rm", "remove", "del":
-		if len(fields) < 2 {
-			fmt.Println("uso: /fontes rm <id>")
-			return
-		}
-		if is.DeleteSource(fields[1]) {
-			fmt.Println("removida.")
-		} else {
-			fmt.Println("id não encontrado.")
-		}
-	case "atualizar", "refresh", "update":
-		fmt.Println("atualizando fontes…")
-		n := intel.RefreshAll(ctx, is, func(s intel.Source, added int, err error) {
-			if err != nil {
-				fmt.Printf("  %s: erro %v\n", s.Name, err)
-			} else {
-				fmt.Printf("  %s: %d novos\n", s.Name, added)
-			}
-		})
-		fmt.Printf("total: %d itens novos.\n", n)
-	default:
-		fmt.Println("uso: /fontes | /fontes add <url> [nome] | /fontes rm <id> | /fontes atualizar")
-	}
-}
-
-func handleIntel(is *intel.Store, q string) {
-	if q == "" {
-		items := is.Items(15)
-		ns, ni := is.Counts()
-		fmt.Printf("Base de inteligência: %d fontes, %d itens. Últimos:\n", ns, ni)
-		printIntelItems(items)
-		return
-	}
-	printIntelItems(is.Buscar(context.Background(), q, 15))
-}
-
-func printIntelItems(items []intel.Item) {
-	if len(items) == 0 {
-		fmt.Println("  (nada)")
-		return
-	}
-	for _, it := range items {
-		cve := ""
-		if len(it.CVEs) > 0 {
-			cve = " \033[33m" + strings.Join(it.CVEs, ",") + "\033[0m"
-		}
-		fmt.Printf("  • %s%s\n    %s · %s\n", it.Title, cve, it.Source, it.URL)
-	}
-}
-
-func firstNonEmptyS(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return a
-	}
-	return b
 }
 
 func selfExePath() string {
