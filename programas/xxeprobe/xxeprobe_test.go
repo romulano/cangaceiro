@@ -60,6 +60,57 @@ func TestPayloadsGenericos(t *testing.T) {
 	}
 }
 
+func TestFiltroLinhaNuncaVazia(t *testing.T) {
+	// caminho terminando em separador não pode gerar âncora vazia (regex vazia
+	// casaria qualquer resposta = falso-positivo em todo alvo).
+	for _, arq := range []string{"/var/log/app/", `C:\dir\`, "/etc/passwd", "arquivo", "///"} {
+		if got := filtroLinha(arq); got == "" {
+			t.Errorf("filtroLinha(%q) devolveu string vazia", arq)
+		}
+	}
+	if got := filtroLinha("/var/www/config.php"); got != "config.php" {
+		t.Errorf("basename errado: %q", got)
+	}
+}
+
+func TestPhpFilterMarcadoBase64(t *testing.T) {
+	ps := payloadsInBand("", "/etc/passwd")
+	for _, p := range ps {
+		querB64 := strings.Contains(p.rotulo, "php-filter")
+		if p.b64 != querB64 {
+			t.Errorf("payload %q: b64=%v, esperado %v", p.rotulo, p.b64, querB64)
+		}
+	}
+}
+
+func TestDecodeBase64(t *testing.T) {
+	// com padding
+	if got := decodeBase64([]byte("cm9vdDp4OjA6MDo=")); string(got) != "root:x:0:0:" {
+		t.Errorf("std c/ padding falhou: %q", got)
+	}
+	// sem padding (raw)
+	if got := decodeBase64([]byte("cm9vdDp4OjA6MDo")); string(got) != "root:x:0:0:" {
+		t.Errorf("raw s/ padding falhou: %q", got)
+	}
+	// lixo não-base64 não deve "decodificar" para algo que casa a assinatura
+	if got := decodeBase64([]byte("@@@não-base64@@@")); got != nil {
+		t.Errorf("decodeBase64 de lixo deveria ser nil, veio %q", got)
+	}
+}
+
+func TestTemplateSubstituiTodosMarcadores(t *testing.T) {
+	ps := payloadsInBand(`<a>&XXE;</a><b>&XXE;</b>`, "/etc/passwd")
+	if len(ps) != 1 {
+		t.Fatalf("template deve gerar 1 payload, veio %d", len(ps))
+	}
+	if strings.Contains(ps[0].xml, "&XXE;") {
+		t.Errorf("sobrou marcador &XXE; não substituído: %s", ps[0].xml)
+	}
+	if n := strings.Count(ps[0].xml, "&xxe;"); n != 2 {
+		t.Errorf("esperava 2 entidades &xxe;, veio %d: %s", n, ps[0].xml)
+	}
+}
+
 func TestGaranteDoctype(t *testing.T) {
 	out := garanteDoctype(`<?xml version="1.0"?><r>&xxe;</r>`, `<!DOCTYPE r [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>`)
 	if !strings.Contains(out, "?><!DOCTYPE") {
