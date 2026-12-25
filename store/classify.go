@@ -6,14 +6,14 @@ import (
 	"strings"
 )
 
-// Classificação FIXA de conhecimentos e experiências em DOMÍNIOS de ataque.
+// Classificação FIXA dos conhecimentos em DOMÍNIOS de ataque.
 //
 // O domínio de cada item é DERIVADO (não persistido) de category+tags+título, para
-// que as ~39 categorias livres (e o que a HackerOne/CVE trouxerem depois) caiam sempre
+// que as ~39 categorias livres (e as que entrarem depois) caiam sempre
 // num conjunto pequeno e estável. Serve a dois fins:
 //   - o planner recebe no prompt só o MAPA (domínio: nº de itens + sub-categorias),
 //     em vez de um despejo de dezenas de itens, e escolhe os domínios do alvo;
-//   - o worker busca o detalhe por superfície com knowledge/experience (action=search),
+//   - o worker busca o detalhe por superfície com knowledge (action=search),
 //     podendo estreitar por domain=<slug>.
 
 // DomainOrder é a ordem canônica (também a prioridade do classificador no estágio 2,

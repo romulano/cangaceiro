@@ -48,3 +48,10 @@ ambientes/*.devcache/
 
 # cache de build de desenvolvimento (docker go)
 .devcache/
+
+# dumps da Gaiola: versiona só as PARTES (*.sql.partNN); o .sql inteiro é
+# reconstruído por concatenação e fica só no disco. Exports pontuais (json/jsonl)
+# desatualizados também não entram. Ver docs/dump-gaiola/README.md.
+docs/dump-gaiola/*.sql
+docs/dump-gaiola/knowledge-*.json
+docs/dump-gaiola/knowledge-*.jsonl

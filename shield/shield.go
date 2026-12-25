@@ -92,7 +92,6 @@ func DefaultUntrusted() map[string]bool {
 		"browser":         true,
 		"oob_poll":        true,
 		"web_search":      true,
-		"intel_search":    true,
 		"mission_search":  true,
 		"framework_intel": true,
 		"session_start":   true,

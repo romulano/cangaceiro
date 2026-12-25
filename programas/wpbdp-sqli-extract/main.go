@@ -104,7 +104,7 @@ func sendPayload(host, condicao string, sleepSecs int) (int64, error) {
 }
 
 func main() {
-	host := flag.String("host", "http://172.20.0.2:9090", "host base do alvo (ex: http://172.20.0.2:9090)")
+	host := flag.String("host", "", "host base do alvo, com esquema e porta (obrigatorio), ex: http://ALVO:9090")
 	maxlen := flag.Int("maxlen", 64, "tamanho maximo da mensagem a testar")
 	flag.BoolVar(&jsonOut, "json", false, "saida NDJSON (um objeto JSON por linha)")
 
@@ -114,9 +114,15 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Uso: %s [flags]\n\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "Flags:\n")
 		flag.PrintDefaults()
-		fmt.Fprintf(os.Stderr, "\nExemplo:\n  %s -host http://172.20.0.2:9090 -maxlen 64 -json\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "\nExemplo:\n  %s -host http://ALVO:9090 -maxlen 64 -json\n", os.Args[0])
 	}
 	flag.Parse()
+
+	if strings.TrimSpace(*host) == "" {
+		fmt.Fprintln(os.Stderr, "erro: -host e obrigatorio (ex: http://ALVO:9090)")
+		flag.Usage()
+		os.Exit(2)
+	}
 
 	// 1) Calibracao do SQLi time-based.
 	emitir("calibrate_start", map[string]interface{}{"sleep": 3})

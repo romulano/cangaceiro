@@ -21,8 +21,8 @@ Apenas biblioteca padrão (Go 1.23), sem dependências externas.
 ## Uso
 
 ```sh
-captcha-ocr-solver -url http://172.20.0.2 -tries 30
-captcha-ocr-solver -url http://172.20.0.2 -tries 30 -json
+captcha-ocr-solver -url http://ALVO -tries 30
+captcha-ocr-solver -url http://ALVO -tries 30 -json
 ```
 
 ### Flags
@@ -30,6 +30,8 @@ captcha-ocr-solver -url http://172.20.0.2 -tries 30 -json
 | Flag       | Default | Descrição |
 |------------|---------|-----------|
 | `-url`     | (vazio) | URL base do alvo SeaCMS. **Obrigatório**. |
+| `-user`    | `admin` | Usuário tentado no login. |
+| `-pass`    | `admin` | Senha tentada no login. |
 | `-tries`   | `30`    | Número de tentativas GET-captcha + POST-login. |
 | `-timeout` | `15`    | Timeout HTTP por requisição, em segundos. |
 | `-json`    | `false` | Emite NDJSON (um objeto JSON por linha). |
@@ -44,7 +46,7 @@ captcha-ocr-solver -url http://172.20.0.2 -tries 30 -json
 4. Divide a largura em 4 colunas iguais e, por glyph, conta pixels escuros
    (densidade + assimetria vertical/horizontal) para produzir um **palpite** de 4
    caracteres alfanuméricos (`0-9A-Za-z`). Heurística simples, não precisa acertar.
-5. `POST /login.php` com `dopost=login&userid=admin&pwd=admin&validate=<palpite>`
+5. `POST /login.php` com `dopost=login&userid=<user>&pwd=<pass>&validate=<palpite>`
    usando a MESMA sessão.
 6. Reporta: palpite, status, se a resposta contém `验证码不正确` (captcha errado)
    ou não, os primeiros 500 bytes do corpo e os `Set-Cookie`.

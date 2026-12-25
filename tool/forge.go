@@ -70,7 +70,12 @@ Produza UM programa de linha de comando completo, em Go, seguindo EXATAMENTE est
 - Implemente a flag -json: quando ligada, imprime NDJSON (um objeto JSON por linha) com os eventos/resultados;
   sem ela, saída humana legível. Essa é a convenção do arsenal (o painel e o motor leem o -json).
 - Saia com código !=0 em erro de uso; trate timeouts e concorrência onde fizer sentido.
-- NÃO faça nada destrutivo. NÃO embuta alvos fixos. O alvo vem por argumento/flag.
+- NÃO faça nada destrutivo. NÃO embuta NADA de um alvo específico: host, domínio, URL,
+  IP de rede privada, credencial, cookie, caminho ou nome de produto de UM alvo não entram
+  no código nem como DEFAULT de flag. O alvo e as credenciais vêm SEMPRE por argumento/flag.
+  Default de flag só quando for genérico (porta padrão do protocolo, 127.0.0.1/loopback,
+  região padrão de nuvem, timeout, endpoint canônico como 169.254.169.254). A ferramenta
+  tem que servir para QUALQUER alvo, não para um laboratório.
 - Robusto e direto; comentários só onde agregam.
 
 Entregue SEMPRE chamando a ferramenta emit_files com:
@@ -154,6 +159,13 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 		}
 		return "", fmt.Errorf("já existe programas/%s/ (e não é um programa da forja) — escolha outro nome; a forja nunca reescreve um diretório existente", a.Name)
 	}
+	// Regra 4.1/4.2 — antes de forjar, valida se já existe no arsenal um programa
+	// equivalente e se o pedido se justifica como ferramenta. Recusa informativa
+	// (não compila nada) quando o veredito é negativo.
+	if ok, motivo := f.preValidaPedido(ctx, client, a.Name, a.Purpose, a.Details); !ok {
+		f.say("✗ %s", motivo)
+		return motivo, nil
+	}
 	success, dirCreated := false, false
 	defer func() {
 		if dirCreated && !success {
@@ -218,6 +230,17 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 				llm.Message{Role: "user", Content: "A entrega não serviu: " + perr.Error() + ". Reenvie via emit_files com main.go e README.md."})
 			continue
 		}
+		// Regra 4.3 + generalidade — antes de gravar e compilar (4.4), confere que o
+		// README bate com o código e que nada de um alvo específico (host, URL, IP
+		// privado, credencial, produto de lab) ficou embutido ou como default de flag.
+		// Reprovou: pede correção e gasta uma rodada de geração, não de compilação.
+		if ok, motivo := f.validaSaida(fctx, client, files); !ok {
+			f.say("✗ revisão reprovou: %s — pedindo correção", motivo)
+			msgs = append(msgs,
+				llm.Message{Role: "assistant", Content: "(arquivos enviados)"},
+				llm.Message{Role: "user", Content: "A revisão REPROVOU a entrega: " + motivo + " Corrija e reenvie TODOS os arquivos via emit_files. Deixe tudo GENÉRICO: nenhum host, URL, IP de rede privada, credencial ou produto de um alvo específico no código ou como default de flag — o alvo vem por flag/argumento; default só se for genérico (porta padrão, 127.0.0.1, região padrão). E o README tem que descrever fielmente o que o código faz."})
+			continue
+		}
 		dirCreated = true
 		if err := writeFiles(toolDir, files); err != nil {
 			return "", fmt.Errorf("não gravei os arquivos de %q: %w", a.Name, err)
@@ -249,6 +272,142 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 
 	f.say("✗ desisti de %q após %d tentativas de compilação", a.Name, maxAttempts)
 	return "", fmt.Errorf("não consegui forjar %q: não compilou após %d tentativas. Último erro:\n%s", a.Name, maxAttempts, tailLines(lastBuildLog, 20))
+}
+
+const preValidaSystem = `Você é o revisor de pedidos da FORJA do Cangaceiro (pentest AUTORIZADO). Antes de gastar tempo gerando e compilando, decida se vale a pena forjar a ferramenta pedida.
+Você recebe o ARSENAL ATUAL (as ferramentas que já existem, com o propósito de cada uma) e o PEDIDO.
+RECUSE (forjar=false) quando:
+- JÁ EXISTE no arsenal uma ferramenta que faz essencialmente o mesmo trabalho (indique qual no campo "ja_existe"); ou
+- o pedido não é uma ferramenta de pentest reutilizável: é um passo pontual que http_request/bash já resolvem, é vago demais para virar um programa, ou só serviria para UM alvo específico.
+APROVE (forjar=true) quando for uma capacidade NOVA e GENÉRICA que o arsenal ainda não cobre.
+Na dúvida, aprove.
+Responda SOMENTE com um objeto JSON, sem texto em volta:
+{"forjar": <bool>, "ja_existe": "<nome da ferramenta equivalente, ou vazio>", "motivo": "<uma frase>"}`
+
+const revisaoSystem = `Você revisa a saída da FORJA do Cangaceiro (pentest AUTORIZADO): o main.go e o README.md de um programa recém-gerado. Decida DUAS coisas.
+1) coerente: o README descreve fielmente o que o código faz (flags/subcomandos reais, comportamento, formato de saída)? Só reprove por CONTRADIÇÃO CLARA; diferença de estilo ou detalhe a menos não conta.
+2) generico: o programa serve para QUALQUER alvo, sem nada de um alvo/engajamento específico embutido? Reprove (generico=false) se houver, cravado no código OU como DEFAULT de flag: host, domínio, URL, IP de rede privada, credencial/senha/cookie/token, caminho específico de uma aplicação, ou o nome de um produto/lab usado como alvo fixo. São ACEITÁVEIS como default genérico: porta padrão de um protocolo, 127.0.0.1/loopback, região padrão de nuvem, timeouts, wordlists genéricas e endpoints canônicos (ex.: 169.254.169.254 do IMDS). O alvo real e as credenciais devem vir SEMPRE por flag/argumento.
+Responda SOMENTE com um objeto JSON, sem texto em volta:
+{"coerente": <bool>, "generico": <bool>, "motivo": "<uma frase; se reprovar, diga exatamente o que corrigir>"}`
+
+// preValidaPedido roda ANTES de qualquer geração (regra 4.1/4.2): pergunta à LLM se
+// o arsenal atual já tem uma ferramenta equivalente ao pedido e se o pedido se
+// justifica como ferramenta reutilizável. Retorna (false, motivo) para recusar sem
+// compilar nada. Em dúvida ou erro, deixa passar (fail-open): a forja não deve
+// travar por causa do revisor.
+func (f *Forge) preValidaPedido(ctx context.Context, client llm.Chatter, name, purpose, details string) (bool, string) {
+	var sb strings.Builder
+	for _, p := range ListArsenal(f.Dir) {
+		if p.Name == name {
+			continue
+		}
+		sb.WriteString("- ")
+		sb.WriteString(p.Name)
+		if p.Purpose != "" {
+			sb.WriteString(": ")
+			sb.WriteString(p.Purpose)
+		}
+		sb.WriteString("\n")
+	}
+	ped := fmt.Sprintf("Nome: %s\nPropósito: %s\n", name, purpose)
+	if strings.TrimSpace(details) != "" {
+		ped += "Detalhes: " + details + "\n"
+	}
+	msgs := []llm.Message{
+		{Role: "system", Content: preValidaSystem},
+		{Role: "user", Content: "ARSENAL ATUAL (nome: propósito):\n" + sb.String() + "\nPEDIDO:\n" + ped},
+	}
+	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	msg, _, err := client.Chat(cctx, msgs, nil)
+	if err != nil {
+		f.say("aviso: não consegui pré-validar o pedido (%v) — seguindo", err)
+		return true, ""
+	}
+	var v struct {
+		Forjar bool   `json:"forjar"`
+		Existe string `json:"ja_existe"`
+		Motivo string `json:"motivo"`
+	}
+	if !extractJSONInto(msg.Content, &v) {
+		return true, ""
+	}
+	if v.Forjar {
+		return true, ""
+	}
+	motivo := strings.TrimSpace(v.Motivo)
+	if je := strings.TrimSpace(v.Existe); je != "" {
+		return false, fmt.Sprintf("não forjei %q: o arsenal já tem %q para isso — rode program_run name=%q. %s", name, je, je, motivo)
+	}
+	if motivo == "" {
+		motivo = "o pedido não se justifica como ferramenta reutilizável (um passo pontual resolve com http_request/bash)."
+	}
+	return false, fmt.Sprintf("não forjei %q: %s", name, motivo)
+}
+
+// validaSaida roda DEPOIS de gerar e ANTES de gravar/compilar (regra 4.3 +
+// generalidade): confere que o README bate com o código e que nada de um alvo
+// específico ficou embutido no código ou como default de flag. Retorna
+// (false, motivo) para pedir correção. Fail-open em erro.
+func (f *Forge) validaSaida(ctx context.Context, client llm.Chatter, files []forgeFile) (bool, string) {
+	mainGo := pickFile(files, "main.go")
+	if strings.TrimSpace(mainGo) == "" {
+		return true, ""
+	}
+	readme := pickFile(files, "README.md")
+	if len(mainGo) > 24000 {
+		mainGo = mainGo[:24000] + "\n…(truncado)"
+	}
+	if len(readme) > 10000 {
+		readme = readme[:10000] + "\n…(truncado)"
+	}
+	msgs := []llm.Message{
+		{Role: "system", Content: revisaoSystem},
+		{Role: "user", Content: "main.go:\n```go\n" + mainGo + "\n```\n\nREADME.md:\n```md\n" + readme + "\n```"},
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	msg, _, err := client.Chat(cctx, msgs, nil)
+	if err != nil {
+		f.say("aviso: não revisei a saída (%v) — seguindo", err)
+		return true, ""
+	}
+	var v struct {
+		Coerente bool   `json:"coerente"`
+		Generico bool   `json:"generico"`
+		Motivo   string `json:"motivo"`
+	}
+	if !extractJSONInto(msg.Content, &v) {
+		return true, ""
+	}
+	if v.Coerente && v.Generico {
+		return true, ""
+	}
+	m := strings.TrimSpace(v.Motivo)
+	if m == "" {
+		m = "o README não bate com o código, ou há algo específico de um alvo embutido."
+	}
+	return false, m
+}
+
+func pickFile(files []forgeFile, name string) string {
+	for _, ff := range files {
+		if ff.Path == name {
+			return ff.Content
+		}
+	}
+	return ""
+}
+
+// extractJSONInto acha o primeiro objeto JSON {...} no texto e o decodifica em v.
+// Tolera cercas de código e texto em volta (nem todo modelo respeita "só JSON").
+func extractJSONInto(s string, v any) bool {
+	i := strings.IndexByte(s, '{')
+	j := strings.LastIndexByte(s, '}')
+	if i < 0 || j <= i {
+		return false
+	}
+	return json.Unmarshal([]byte(s[i:j+1]), v) == nil
 }
 
 func (f *Forge) buildWithProgress(ctx context.Context, toolDir, name string, wait time.Duration) (string, error) {

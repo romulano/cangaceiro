@@ -1,12 +1,14 @@
-# loginmatrix — testa uma matriz fixa de logins POST e reporta status, Set-Cookie, Location e se veio o erro de credencial (feito para o lab titan.hc)
+# loginmatrix — descobre o formato de login de um endpoint testando uma matriz de POSTs
 
-Testa uma **matriz de tentativas de login POST** contra um endpoint e reporta,
-para cada tentativa: rotulo, HTTP status, header `Set-Cookie`, header `Location`
-e se o corpo da resposta contem a string de erro `Invalid tenant credentials`
-(`ERR`) ou nao (`OK?`).
+Para uma mesma credencial, testa **vários formatos de login POST** contra um
+endpoint (form-urlencoded e JSON; campos `username`/`email`/`user`; com e sem
+`tenant`) e reporta, por tentativa: rótulo, HTTP status, header `Set-Cookie`,
+header `Location` e um veredito. Serve para **descobrir qual estrutura de payload**
+o login aceita. Opcionalmente faz um brute leve a partir de listas.
 
-> Ferramenta para uso **AUTORIZADO** em testes de intrusao. Nao segue redirects
-> (permite observar respostas `302`). Nenhum alvo e embutido: o alvo vem via `-url`.
+> Ferramenta para uso **AUTORIZADO** em testes de intrusão. Não segue redirects
+> (permite observar respostas `3xx`). Nada de alvo fica embutido: a URL vem por
+> `-url`, e as credenciais por `-user`/`-pass` (default genérico `admin`/`admin`).
 
 ## Build
 
@@ -14,53 +16,65 @@ e se o corpo da resposta contem a string de erro `Invalid tenant credentials`
 go build -o loginmatrix .
 ```
 
-Somente biblioteca padrao (Go 1.23). Nenhuma dependencia externa.
+Somente biblioteca padrão (Go 1.23). Nenhuma dependência externa.
 
 ## Uso
 
 ```sh
-loginmatrix -url http://titan.hc/login [-json] [-timeout 10s]
+loginmatrix -url http://ALVO/login -user admin -pass admin [-json] [-timeout 10s]
 ```
 
 ### Flags
 
-| Flag       | Default | Descricao                                            |
-|------------|---------|------------------------------------------------------|
-| `-url`     | (vazio) | URL do endpoint de login. **Obrigatoria**.           |
-| `-json`    | `false` | Saida em NDJSON (um objeto JSON por linha).          |
-| `-timeout` | `10s`   | Timeout por requisicao.                              |
-| `-h`       |         | Ajuda.                                               |
+| Flag        | Default   | Descrição                                                        |
+|-------------|-----------|------------------------------------------------------------------|
+| `-url`      | (vazio)   | URL do endpoint de login. **Obrigatória**.                       |
+| `-user`     | `admin`   | Identidade principal testada nos formatos (username/email/user). |
+| `-pass`     | `admin`   | Senha principal testada nos formatos.                            |
+| `-tenant`   | (vazio)   | Tenant/org; vazio pula as variações com tenant.                  |
+| `-err`      | (vazio)   | String no corpo que indica **falha** de login (verdict `ERR`).   |
+| `-ok`       | (vazio)   | String no corpo que indica **sucesso** de login (verdict `OK`).  |
+| `-userlist` | (vazio)   | Arquivo com usuários (um por linha) para brute opcional.         |
+| `-passlist` | (vazio)   | Arquivo com senhas (uma por linha) para brute opcional.          |
+| `-json`     | `false`   | Saída em NDJSON (um objeto JSON por linha).                       |
+| `-timeout`  | `10s`     | Timeout por requisição.                                          |
+| `-h`        |           | Ajuda.                                                           |
 
-Sem `-url` o programa sai com codigo `2`.
+Sem `-url` (ou com URL inválida) o programa sai com código `2`.
 
 ## O que testa
 
-Tentativas nomeadas (corpo form-urlencoded ou JSON):
+Com a credencial principal (`-user`/`-pass`), tentativas nomeadas:
 
-1. `form` `username=hc@pentest1.hc` `password=Cangaceiro#2026`
-2. `form` `email=hc@pentest1.hc` `password=Cangaceiro#2026`
-3. `form` `username` + `password` + `tenant=pentest1`
-4. `form` `user=hc@pentest1.hc` `password=...`
-5. `form` `username=hc` `password=...` `tenant=pentest1`
-6. `json` `{tenant, email, password}`
-7. `json` `{username, password}`
-8. `json` `{tenant, username=hc, password}`
+1. `form` `username` + `password`
+2. `form` `email` + `password`
+3. `form` `user` + `password`
+4. `json` `{username, password}`
+5. `json` `{email, password}`
 
-Depois, uma matriz de credenciais default (`form` `username`/`password`):
+Se `-tenant` for informado, acrescenta:
 
-- usuarios: `admin@titan.hc`, `admin@admin.hc`, `admin@pentest1.hc`,
-  `sre@titan.hc`, `titan@titan.hc`, `admin@default.hc`, `root@titan.hc`,
-  `admin@sre.hc`
-- senhas: `admin`, `password`, `titan`, `changeme`, `sre`, `Titan2026`,
-  `admin123`, `titan123`
+6. `form` `username` + `password` + `tenant`
+7. `json` `{tenant, email, password}`
+8. `json` `{tenant, username, password}`
 
-(8 x 8 = 64 combinacoes.)
+Se `-userlist` **e** `-passlist` forem informados, acrescenta um brute
+`form username+password` para cada par (produto das duas listas; linhas vazias e
+começadas por `#` são ignoradas).
 
-O corpo da resposta e lido com limite de **20000 bytes**. O cliente HTTP usa
-`CheckRedirect` retornando `http.ErrUseLastResponse`, entao redirects **nao sao
+O corpo da resposta é lido com limite de **20000 bytes**. O cliente usa
+`CheckRedirect` retornando `http.ErrUseLastResponse`, então redirects **não são
 seguidos**.
 
-## Saida humana
+## Veredito
+
+- `-ok` fornecido e presente no corpo → `OK`.
+- `-err` fornecido e presente no corpo → `ERR`.
+- Sem marcadores: heurística — `Set-Cookie` novo **ou** redirect `3xx` → `OK?`,
+  caso contrário `ERR?`.
+- `-` quando a requisição falha.
+
+## Saída humana
 
 Tabela alinhada:
 
@@ -72,27 +86,24 @@ form username+password         form  302     session=abc...      /dashboard OK?
 
 Colunas `SET-COOKIE` e `LOCATION` mostram `-` quando ausentes.
 
-## Saida -json (NDJSON)
+## Saída -json (NDJSON)
 
 Um objeto por linha, por exemplo:
 
 ```json
-{"label":"form username+password","content_type":"form","status":302,"set_cookie":"session=abc; Path=/","location":"/dashboard","error_string":false,"verdict":"OK?"}
+{"label":"form username+password","content_type":"form","status":302,"set_cookie":"session=abc; Path=/","location":"/dashboard","verdict":"OK?"}
 ```
 
-Campos:
-
-- `label` — rotulo da tentativa
-- `content_type` — `form` ou `json`
-- `status` — codigo HTTP
-- `set_cookie` — valor do header `Set-Cookie` ou `-`
-- `location` — valor do header `Location` ou `-`
-- `error_string` — `true` se o corpo contem `Invalid tenant credentials`
-- `verdict` — `ERR` (string de erro presente), `OK?` (ausente) ou `-` (falha)
-- `error` — presente apenas em falha de requisicao
+Campos: `label`, `content_type` (`form`/`json`), `status`, `set_cookie` (ou `-`),
+`location` (ou `-`), `verdict`, e `error` apenas em falha de requisição.
 
 ## Exemplo
 
 ```sh
-loginmatrix -url http://titan.hc/login -json | grep '"verdict":"OK?"'
+# Descobrir o formato aceito, marcando falha pela mensagem do app
+loginmatrix -url http://ALVO/login -user admin -pass admin -err "Invalid credentials" -json \
+  | grep -v '"verdict":"ERR"'
+
+# Brute leve com listas próprias
+loginmatrix -url http://ALVO/login -userlist users.txt -passlist pass.txt -json
 ```

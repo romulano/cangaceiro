@@ -56,14 +56,16 @@ func normRole(s string) string {
 		return "worker"
 	case "forja":
 		return "forja"
+	case "escrivao", "escrivão":
+		return "escrivao"
 	default:
 		return "both"
 	}
 }
 
 // ByRoleExact devolve o primeiro perfil cujo papel casa EXATAMENTE com role
-// (ex.: "forja"), ignorando os "both"/"" genéricos. É assim que a forja acha a
-// LLM dedicada cadastrada para ela; sem nenhuma, o chamador cai na LLM corrente.
+// (ex.: "forja", "escrivao"), ignorando os "both"/"" genéricos. É assim que a forja
+// e o escrivão acham a LLM dedicada a eles; sem nenhuma, o chamador cai na LLM corrente.
 func (ps *ProfileStore) ByRoleExact(role string) (LLMProfile, bool) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()

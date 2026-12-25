@@ -296,7 +296,7 @@ func explicarErroDeRede(alvo string, err error) (causa, saida string) {
 	switch {
 	case strings.Contains(msg, "no such host"), strings.Contains(msg, "server misbehaving"):
 		return "o nome " + nome + " não resolve nesta máquina",
-			"registre-o com `ctf-host add <ip> " + nome + "` (nunca editando /etc/hosts à mão) e rode de novo"
+			"registre o nome→IP com a ferramenta etc_hosts do Cangaceiro (nunca editando /etc/hosts à mão) e rode de novo"
 	case strings.Contains(msg, "connection refused"):
 		return "a conexão com " + host + " foi recusada",
 			"confira a porta: 8000 é o Kong self-hosted, 54321 o supabase local, 443 a nuvem. `portscan " + nome + "` mostra o que está aberto"

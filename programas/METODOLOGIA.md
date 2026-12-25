@@ -78,7 +78,7 @@ Legenda: **✓** coberto · **~** parcial · **—** em aberto.
 | teste | cobertura |
 |---|---|
 | CVE conhecida no banner | ✓ [`cvecheck`](cvecheck/) → [`cveexploit`](cveexploit/) |
-| bucket e credencial de nuvem | ✓ [`s3cli`](s3cli/), [`awsreq`](awsreq/), [`awscall`](awscall/), [`ec2ic`](ec2ic/) |
+| bucket e credencial de nuvem | ✓ [`s3cli`](s3cli/), [`awsreq`](awsreq/), [`ec2ic`](ec2ic/) |
 | serviço de dados exposto | ✓ [`redisprobe`](redisprobe/), [`mongoprobe`](mongoprobe/), [`supaprobe`](supaprobe/), [`ldapenum`](ldapenum/) |
 | **TLS e cabeçalhos de segurança** | — a classe nº 1 em pentest, e não há nada aqui |
 | **métodos HTTP e verb tampering** | — |
@@ -122,7 +122,7 @@ Legenda: **✓** coberto · **~** parcial · **—** em aberto.
 
 | teste | cobertura |
 |---|---|
-| SQL injection (cega) | ✓ [`blindsqli`](blindsqli/) |
+| SQL injection (cega) | ✓ [`sqlidump`](sqlidump/) |
 | NoSQL injection | ✓ [`nosqlienum`](nosqlienum/) |
 | **XSS refletido, armazenado, cego e DOM** | ✓ [`xssprobe`](xssprobe/) |
 | **SSTI** | ✓ [`sstiprobe`](sstiprobe/) |

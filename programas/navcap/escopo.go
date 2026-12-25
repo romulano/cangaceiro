@@ -56,7 +56,7 @@ func (e *Escopo) Checa(bruta string) (string, error) {
 	} else {
 		resolvidos, err := net.LookupIP(host)
 		if err != nil || len(resolvidos) == 0 {
-			return "", fmt.Errorf("o nome %q não resolve nesta máquina — registre com `ctf-host add <ip> %s`", host, host)
+			return "", fmt.Errorf("o nome %q não resolve nesta máquina — registre o nome→IP com a ferramenta etc_hosts do Cangaceiro e rode de novo (host: %s)", host, host)
 		}
 		ips = resolvidos
 	}

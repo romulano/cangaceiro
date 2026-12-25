@@ -30,9 +30,23 @@ type Agent struct {
 
 	history     []llm.Message
 	badToolJSON int
+	// pendingProgram: REGRA RÍGIDA — nome do programa que a forja acabou de criar
+	// nesta missão e que o agente ainda PRECISA usar (program_run) antes de chamar
+	// qualquer outra ferramenta ou concluir. "" = sem obrigação pendente.
+	pendingProgram   string
+	obligationNudges int
 }
 
 const maxBadToolJSON = 3
+
+// maxObligationNudges limita quantas vezes, por turno, insistimos para o agente
+// usar o programa forjado quando ele tenta concluir sem usá-lo. O teto de passos
+// já é um segundo freio; isto evita queimar o orçamento só com avisos.
+const maxObligationNudges = 3
+
+const obligationFinalMsg = "REGRA RÍGIDA DA MISSÃO: você mandou a forja criar o programa %q, que está " +
+	"compilado e pronto, mas ainda NÃO o usou. Não conclua sem antes rodá-lo: chame program_run name=%q " +
+	"agora (com os argumentos do teste decisivo) e só então siga."
 
 const reemitToolMsg = "O seu último bloco de tool_calls tinha JSON inválido e NÃO pôde ser " +
 	"executado (nada rodou). Reenvie APENAS as chamadas de ferramenta, como JSON bem-formado. " +
@@ -45,7 +59,11 @@ const lastCallMsg = "⚠ ORÇAMENTO DE PASSOS NO FIM. Pare de abrir frentes nova
 	"DEVOLVA o veredito em texto (CONFIRMADA / REFUTADA / PARCIAL / INCONCLUSIVO) com o que falta. Não " +
 	"inicie um comando longo novo."
 
-func (a *Agent) Reset() { a.history = nil }
+func (a *Agent) Reset() {
+	a.history = nil
+	a.pendingProgram = ""
+	a.obligationNudges = 0
+}
 
 func (a *Agent) notef(format string, args ...any) {
 	if a.Out == nil {
@@ -79,6 +97,7 @@ func (a *Agent) messages() []llm.Message {
 func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 	a.history = append(a.history, llm.Message{Role: "user", Content: userInput})
 	a.badToolJSON = 0
+	a.obligationNudges = 0
 
 	maxSteps := a.MaxSteps
 	if maxSteps == 0 {
@@ -129,6 +148,15 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 				a.history = append(a.history, llm.Message{Role: "user", Content: reemitToolMsg})
 				continue
 			}
+			if a.pendingProgram != "" && a.obligationNudges < maxObligationNudges {
+				a.obligationNudges++
+				a.notef("  \033[33m⚠ regra rígida: você forjou %q e tentou concluir sem usá-lo — exigindo program_run (%d/%d).\033[0m\n", a.pendingProgram, a.obligationNudges, maxObligationNudges)
+				if msg.Content != "" {
+					a.notef("%s\n", msg.Content)
+				}
+				a.history = append(a.history, llm.Message{Role: "user", Content: fmt.Sprintf(obligationFinalMsg, a.pendingProgram, a.pendingProgram)})
+				continue
+			}
 			if msg.Content != "" {
 				a.notef("%s\n", msg.Content)
 			}
@@ -171,6 +199,19 @@ func (a *Agent) runToolCall(ctx context.Context, tc llm.ToolCall) string {
 
 	a.notef("  → %s %s\n", name, truncate(preview, 400))
 
+	// REGRA RÍGIDA: se a forja acabou de criar um programa nesta missão, o agente é
+	// OBRIGADO a usá-lo (program_run do mesmo nome) antes de qualquer outra
+	// ferramenta. Qualquer chamada diferente é bloqueada até ele rodar o forjado.
+	if a.pendingProgram != "" && !(name == "program_run" && toolArgName(args) == a.pendingProgram) {
+		msg := fmt.Sprintf("REGRA RÍGIDA DA MISSÃO: você mandou a forja criar o programa %q e ele já está "+
+			"COMPILADO. Antes de QUALQUER outra ferramenta você é obrigado a usá-lo: chame program_run "+
+			"name=%q (com os argumentos do teste; use -h primeiro se precisar ver as flags). A chamada "+
+			"%q foi BLOQUEADA até você rodar o programa forjado.", a.pendingProgram, a.pendingProgram, name)
+		a.notef("  ✗ regra rígida: use o programa forjado %q antes de %s\n", a.pendingProgram, name)
+		a.detail(name, preview, msg, false)
+		return msg
+	}
+
 	if ok, reason := a.Guard.Check(name, preview); !ok {
 		a.notef("  ✗ %s\n", reason)
 		a.detail(name, preview, reason, false)
@@ -178,6 +219,23 @@ func (a *Agent) runToolCall(ctx context.Context, tc llm.ToolCall) string {
 	}
 
 	out, err := t.Run(ctx, []byte(args))
+
+	// Liga/desliga da REGRA RÍGIDA do programa forjado:
+	switch name {
+	case "program_run":
+		if a.pendingProgram != "" && toolArgName(args) == a.pendingProgram {
+			a.pendingProgram = "" // usou o programa forjado — obrigação cumprida
+		}
+	case "forge_program":
+		if err == nil {
+			if pn := toolArgName(args); pn != "" {
+				a.pendingProgram = pn
+				a.obligationNudges = 0
+				a.notef("  \033[33m⚠ regra rígida: use o programa forjado %q (program_run) antes de qualquer outra ferramenta.\033[0m\n", pn)
+			}
+		}
+	}
+
 	if err != nil {
 		a.notef("  ✗ erro: %v\n", err)
 		a.detail(name, preview, "erro: "+err.Error(), false)
@@ -214,6 +272,16 @@ func (a *Agent) detail(tool, args, out string, ok bool) {
 		line = "[" + a.Tag + "] " + line
 	}
 	d.WriteDetail(line)
+}
+
+// toolArgName extrai o campo "name" dos argumentos de forge_program/program_run,
+// normalizado (minúsculas, sem espaços) para casar os dois lados da regra rígida.
+func toolArgName(args string) string {
+	var a struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal([]byte(args), &a)
+	return strings.TrimSpace(strings.ToLower(a.Name))
 }
 
 func truncate(s string, n int) string {

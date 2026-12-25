@@ -2,7 +2,6 @@
 // o que está ligado) continua nos stores locais; a Gaiola é o índice de busca.
 //
 //	conhecimento  → coleção cangaceiro, categoria "conhecimento"
-//	experiência   → coleção cangaceiro, categoria "experiencia"
 //	missão        → coleção cangaceiro, subcoleção isolada "missao:<task_id>"
 package rag
 
