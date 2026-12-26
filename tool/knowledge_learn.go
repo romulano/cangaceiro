@@ -22,6 +22,10 @@ type licao struct {
 	Why        string   `json:"why"`
 	Hypothesis string   `json:"hypothesis"`
 	Severity   string   `json:"severity"`
+	// OriginTask/OriginFinding: proveniência do card (missão/achado de origem). NÃO vão
+	// ao schema do escrivão (json:"-"); o código os preenche no caminho do achado.
+	OriginTask    string `json:"-"`
+	OriginFinding int64  `json:"-"`
 }
 
 func (l licao) caso() string {
@@ -38,7 +42,8 @@ func (l licao) conhecimento() store.Knowledge {
 		t = strings.TrimSpace(t + "\n\nPor quê: " + w)
 	}
 	return store.Knowledge{Title: strings.TrimSpace(l.Title), Category: l.Category, Tags: l.Tags, Trigger: l.Trigger,
-		Technique: t, Severity: l.Severity, Source: store.KnowledgeLearned, Enabled: true}
+		Technique: t, Severity: l.Severity, Source: store.KnowledgeLearned, Enabled: true,
+		OriginTask: l.OriginTask, OriginFinding: l.OriginFinding}
 }
 
 // com sobrepõe os campos que o escrivão preencheu.
@@ -85,7 +90,7 @@ func (k *Knowledge) add(ctx context.Context, l licao) (string, error) {
 	if !ok {
 		return "o escrivão não respondeu: NADA foi gravado. Tente de novo mais adiante.", nil
 	}
-	msg, _ := k.lavrar(dec, l.com(dec.Entry), parecidos)
+	msg, _ := k.lavrar(dec, l.com(dec.Entry), parecidos, fonteLicao(l))
 	return msg, nil
 }
 
@@ -126,7 +131,9 @@ func (k *Knowledge) LavrarAchado(ctx context.Context, f store.Finding) string {
 		return "o escrivão não respondeu; o achado será levado a ele de novo no fim da missão."
 	}
 	// O texto cru do achado nunca serve de reserva: ele tem dados do alvo.
-	msg, ok := k.lavrar(dec, dec.Entry.semAlvo(f.Target), parecidos)
+	entry := dec.Entry.semAlvo(f.Target)
+	entry.OriginTask, entry.OriginFinding = f.TaskID, f.ID // proveniência do card
+	msg, ok := k.lavrar(dec, entry, parecidos, f.Title+"\n"+f.Detail+"\n"+f.Evidence)
 	if !ok {
 		k.diz("✗ achado #%d: %s — fica pendente", f.ID, msg)
 		return msg
@@ -169,8 +176,10 @@ func (k *Knowledge) diz(format string, a ...any) {
 	}
 }
 
-// lavrar executa a decisão do escrivão. false = a decisão veio incompleta e nada foi gravado.
-func (k *Knowledge) lavrar(dec curateDecision, l licao, parecidos []store.Knowledge) (string, bool) {
+// lavrar executa a decisão do escrivão. fonte é o TEXTO DO CANDIDATO (o que o worker/achado
+// trouxe): dele se confere a fundamentação do que o escrivão escreveu. false = a decisão veio
+// incompleta e nada foi gravado.
+func (k *Knowledge) lavrar(dec curateDecision, l licao, parecidos []store.Knowledge, fonte string) (string, bool) {
 	motivo := firstLine(dec.Reason)
 	acao := strings.ToLower(strings.TrimSpace(dec.Action))
 	if acao == "reject" {
@@ -178,6 +187,15 @@ func (k *Knowledge) lavrar(dec curateDecision, l licao, parecidos []store.Knowle
 	}
 	if l.ensinaBurla() {
 		return recusaBurla, true
+	}
+	// Trava anti-alucinação (por CÓDIGO, não por prompt): remove do card os identificadores
+	// factuais (CVE, versão de produto) que o escrivão escreveu mas que NÃO têm lastro no
+	// candidato. É o equivalente do lema "achado só com prova" para o conhecimento.
+	l, semLastro := semAlegacaoSemLastro(l, fonte)
+	nota := ""
+	if len(semLastro) > 0 {
+		k.diz("⚠ card: %d identificador(es) SEM LASTRO no candidato removido(s): %s", len(semLastro), strings.Join(semLastro, ", "))
+		nota = fmt.Sprintf(" [código removeu %d identificador(es) sem lastro: %s]", len(semLastro), strings.Join(semLastro, ", "))
 	}
 	if acao == "append" || acao == "duplicate" {
 		// O id tem de ser um dos que o escrivão viu: senão ele mexeria num item alheio.
@@ -192,7 +210,7 @@ func (k *Knowledge) lavrar(dec curateDecision, l licao, parecidos []store.Knowle
 				return "o escrivão mandou anexar, mas não escreveu o caso", false
 			}
 			if saved, ok := k.Store.AppendCase(p.ID, l.caso()); ok {
-				return fmt.Sprintf("escrivão: caso ANEXADO ao padrão existente #%s — %s. Motivo: %s", saved.ID, saved.Title, motivo), true
+				return fmt.Sprintf("escrivão: caso ANEXADO ao padrão existente #%s — %s. Motivo: %s%s", saved.ID, saved.Title, motivo, nota), true
 			}
 		}
 	}
@@ -200,7 +218,79 @@ func (k *Knowledge) lavrar(dec curateDecision, l licao, parecidos []store.Knowle
 		return "o escrivão não escreveu título e técnica", false
 	}
 	saved := k.Store.Add(l.conhecimento())
-	return fmt.Sprintf("escrivão: padrão NOVO gravado #%s — %s. Motivo: %s", saved.ID, saved.Title, motivo), true
+	return fmt.Sprintf("escrivão: padrão NOVO gravado #%s — %s. Motivo: %s%s", saved.ID, saved.Title, motivo, nota), true
+}
+
+// fonteLicao junta os campos textuais de uma lição para servir de TEXTO-FONTE na conferência
+// de fundamentação (o que o worker de fato escreveu).
+func fonteLicao(l licao) string {
+	return strings.Join([]string{l.Title, l.Trigger, l.Technique, l.Why, l.Hypothesis, strings.Join(l.Tags, " ")}, "\n")
+}
+
+var (
+	reCVEId   = regexp.MustCompile(`(?i)CVE-\d{4}-\d{3,7}`)
+	reVersaoN = regexp.MustCompile(`\b\d+\.\d+(?:\.\d+){0,2}\b`)
+)
+
+// versoesProtocolo são versões de PROTOCOLO (HTTP/TLS) que fazem parte da técnica genérica,
+// não uma alegação sobre a versão do produto do candidato: nunca removidas.
+var versoesProtocolo = map[string]bool{"1.0": true, "1.1": true, "1.2": true, "1.3": true, "2.0": true, "3.0": true}
+
+// semAlegacaoSemLastro remove do card os identificadores FACTUAIS (CVE e versão de produto)
+// que aparecem no que o escrivão escreveu mas NÃO no texto-fonte do candidato — a principal
+// via de alucinação (um CVE/versão inventado engana missões futuras). Devolve o card limpo e
+// a lista do que removeu. Versões de protocolo (HTTP/TLS) são preservadas.
+func semAlegacaoSemLastro(l licao, fonte string) (licao, []string) {
+	fonteLow := strings.ToLower(fonte)
+	campos := fonteLicao(l)
+	var remover []string
+	seen := map[string]bool{}
+	marca := func(tok string, protocolo bool) {
+		low := strings.ToLower(tok)
+		if seen[low] || (protocolo && versoesProtocolo[tok]) || strings.Contains(fonteLow, low) {
+			return
+		}
+		seen[low] = true
+		remover = append(remover, tok)
+	}
+	for _, m := range reCVEId.FindAllString(campos, -1) {
+		marca(m, false)
+	}
+	for _, m := range reVersaoN.FindAllString(campos, -1) {
+		marca(m, true)
+	}
+	if len(remover) == 0 {
+		return l, nil
+	}
+	res := make([]*regexp.Regexp, len(remover))
+	for i, tok := range remover {
+		res[i] = regexp.MustCompile(`(?i)\s*` + regexp.QuoteMeta(tok))
+	}
+	limpa := func(s string) string {
+		for _, re := range res {
+			s = re.ReplaceAllString(s, "")
+		}
+		return strings.TrimSpace(s)
+	}
+	l.Title, l.Trigger, l.Technique = limpa(l.Title), limpa(l.Trigger), limpa(l.Technique)
+	l.Why, l.Hypothesis = limpa(l.Why), limpa(l.Hypothesis)
+	if len(l.Tags) > 0 {
+		kept := l.Tags[:0:0]
+		for _, t := range l.Tags {
+			drop := false
+			for _, tok := range remover {
+				if strings.EqualFold(strings.TrimSpace(t), tok) {
+					drop = true
+					break
+				}
+			}
+			if !drop {
+				kept = append(kept, t)
+			}
+		}
+		l.Tags = kept
+	}
+	return l, remover
 }
 
 var (

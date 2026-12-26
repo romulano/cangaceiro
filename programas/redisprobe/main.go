@@ -291,6 +291,9 @@ func (rc *conn) readReply() (any, error) {
 		return arr, nil
 	case '%':
 		n, _ := strconv.Atoi(body)
+		if n < 0 {
+			return nil, nil
+		}
 		arr := make([]any, 0, n*2)
 		for j := 0; j < n*2; j++ {
 			el, err := rc.readReply()

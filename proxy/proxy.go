@@ -71,6 +71,11 @@ func New(ca *CA, st *store.Store) *Proxy {
 				TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 				TLSHandshakeTimeout:   15 * time.Second,
 				ExpectContinueTimeout: time.Second,
+				// Limita a espera pelo 1º byte do cabeçalho de resposta: um alvo que
+				// completa o TCP/TLS mas trava antes de responder prenderia a conexão
+				// para sempre. Não é um Client.Timeout global (esse cortaria downloads
+				// grandes em streaming) — só o tempo até o cabeçalho.
+				ResponseHeaderTimeout: 60 * time.Second,
 			},
 			Timeout: 0,
 		},
@@ -181,7 +186,10 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reqSink := &capSink{limit: maxBodyRecord}
-	out, err := http.NewRequest(r.Method, r.URL.String(), io.TeeReader(r.Body, reqSink))
+	// Amarra o upstream ao contexto do cliente: se o cliente desiste (ou o proxy
+	// é encerrado), a requisição de saída é cancelada em vez de pendurar numa
+	// goroutine com contexto Background.
+	out, err := http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), io.TeeReader(r.Body, reqSink))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -253,6 +261,12 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tlsConn.Close()
 
+	// Contexto do túnel, derivado do cliente e cancelado quando este handler
+	// retorna: amarra as requisições upstream ao tempo de vida do túnel (antes
+	// usavam context.Background(), então um upstream travado nunca era abortado).
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
 	br := bufio.NewReader(tlsConn)
 	for {
 		tlsConn.SetReadDeadline(time.Now().Add(idleTimeout))
@@ -275,7 +289,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		}
 
 		reqSink := &capSink{limit: maxBodyRecord}
-		out, err := http.NewRequestWithContext(context.Background(), req.Method, url, io.TeeReader(req.Body, reqSink))
+		out, err := http.NewRequestWithContext(ctx, req.Method, url, io.TeeReader(req.Body, reqSink))
 		if err != nil {
 			writeError(tlsConn, err)
 			return
@@ -297,11 +311,15 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// cliente via resp.Write, teando um prefixo para o registro — sem o corte
 		// de 10 MB que corrompia downloads (4.6).
 		respSink := &capSink{limit: maxBodyRecord}
-		resp.Body = io.NopCloser(io.TeeReader(resp.Body, respSink))
+		// Guarda o corpo REAL para fechá-lo depois: envolvê-lo num NopCloser e
+		// fechar só o NopCloser (como antes) vazava a conexão upstream quando o
+		// resp.Write ao cliente falhava no meio do streaming.
+		origBody := resp.Body
+		resp.Body = io.NopCloser(io.TeeReader(origBody, respSink))
 		keepAlive := !req.Close && resp.StatusCode != http.StatusSwitchingProtocols
 		resp.Close = !keepAlive
 		writeErr := resp.Write(tlsConn)
-		resp.Body.Close()
+		origBody.Close()
 
 		p.record(req.Method, url, hostname, resp.StatusCode, req.Header, reqSink.prefix(), reqSink.total, resp.Header, respSink.prefix(), respSink.total, offScope)
 

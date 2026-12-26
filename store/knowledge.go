@@ -31,6 +31,11 @@ type Knowledge struct {
 	Enabled   bool     `json:"enabled"`
 	Created   string   `json:"created"`
 	Updated   string   `json:"updated,omitempty"`
+	// OriginTask / OriginFinding: proveniência do card aprendido — a missão e o achado
+	// de que ele nasceu (0/"" quando a origem não foi registrada: manual, import, ou
+	// aprendido antes desta coluna). Round-trip pela Gaiola junto do resto do registro.
+	OriginTask    string `json:"origin_task,omitempty"`
+	OriginFinding int64  `json:"origin_finding,omitempty"`
 	// Domain é a classificação DERIVADA (não persistida): preenchida ao ler.
 	Domain string `json:"domain,omitempty"`
 }
@@ -45,9 +50,15 @@ type KnowledgeStore struct {
 	db    *sql.DB
 	items []*Knowledge
 	rag   Rag
+	// listCache guarda a lista ORDENADA e com o domínio já classificado, construída sob
+	// demanda e invalidada (→nil) a cada escrita de conhecimento. A reconciliação com a
+	// Gaiola chama List() a cada mudança de MISSÃO (que não toca o conhecimento), então
+	// sem o cache os ~1500 cards seriam reordenados e reclassificados (Classify por item)
+	// a toa, sob ks.mu, segurando o SearchIn dos workers.
+	listCache []Knowledge
 }
 
-const knowledgeCols = `id, title, category, tags, trigger_text, technique, source, source_url, severity, enabled, created, updated`
+const knowledgeCols = `id, title, category, tags, trigger_text, technique, source, source_url, severity, enabled, created, updated, origin_task, origin_finding`
 
 func OpenKnowledge(db *sql.DB, legacyJSONL string) (*KnowledgeStore, error) {
 	ks := &KnowledgeStore{db: db}
@@ -73,7 +84,7 @@ func OpenKnowledge(db *sql.DB, legacyJSONL string) (*KnowledgeStore, error) {
 		var k Knowledge
 		var tags string
 		var enabled int
-		if err := rows.Scan(&k.ID, &k.Title, &k.Category, &tags, &k.Trigger, &k.Technique, &k.Source, &k.SourceURL, &k.Severity, &enabled, &k.Created, &k.Updated); err != nil {
+		if err := rows.Scan(&k.ID, &k.Title, &k.Category, &tags, &k.Trigger, &k.Technique, &k.Source, &k.SourceURL, &k.Severity, &enabled, &k.Created, &k.Updated, &k.OriginTask, &k.OriginFinding); err != nil {
 			return nil, err
 		}
 		k.Tags = tagsFromJSON(tags)
@@ -111,17 +122,19 @@ func knowledgeTitleTaken(tx *sql.Tx, id, title string) (bool, error) {
 }
 
 func writeKnowledge(x execer, k *Knowledge) error {
-	_, err := x.Exec(`INSERT INTO knowledge (`+knowledgeCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := x.Exec(`INSERT INTO knowledge (`+knowledgeCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET title=excluded.title, category=excluded.category, tags=excluded.tags,
 		trigger_text=excluded.trigger_text, technique=excluded.technique, source=excluded.source,
 		source_url=excluded.source_url, severity=excluded.severity, enabled=excluded.enabled,
-		created=excluded.created, updated=excluded.updated`,
+		created=excluded.created, updated=excluded.updated,
+		origin_task=excluded.origin_task, origin_finding=excluded.origin_finding`,
 		k.ID, k.Title, k.Category, tagsToJSON(k.Tags), k.Trigger, k.Technique, k.Source, k.SourceURL, k.Severity,
-		boolInt(k.Enabled), k.Created, k.Updated)
+		boolInt(k.Enabled), k.Created, k.Updated, k.OriginTask, k.OriginFinding)
 	return err
 }
 
 func (ks *KnowledgeStore) persist(k *Knowledge) {
+	ks.listCache = nil // conteúdo mudou: invalida o cache de List()
 	if ks.rag != nil {
 		ks.rag.Anotar(RagConhecimento+":"+k.ID, k)
 		return
@@ -130,6 +143,7 @@ func (ks *KnowledgeStore) persist(k *Knowledge) {
 }
 
 func (ks *KnowledgeStore) remove(ids ...string) {
+	ks.listCache = nil // conteúdo mudou: invalida o cache de List()
 	if ks.rag != nil {
 		for _, id := range ids {
 			ks.rag.Anotar(RagConhecimento+":"+id, nil)
@@ -166,11 +180,16 @@ func (ks *KnowledgeStore) sorted() []*Knowledge {
 func (ks *KnowledgeStore) List() []Knowledge {
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
-	src := ks.sorted()
-	out := make([]Knowledge, 0, len(src))
-	for _, k := range src {
-		out = append(out, k.withDomain())
+	if ks.listCache == nil {
+		src := ks.sorted()
+		cache := make([]Knowledge, 0, len(src))
+		for _, k := range src {
+			cache = append(cache, k.withDomain())
+		}
+		ks.listCache = cache
 	}
+	out := make([]Knowledge, len(ks.listCache))
+	copy(out, ks.listCache)
 	return out
 }
 
@@ -305,7 +324,17 @@ func (ks *KnowledgeStore) AddOrUpdateByTitle(k Knowledge) (Knowledge, bool) {
 // O rótulo é neutro de propósito: entre os casos há hipóteses que foram REFUTADAS.
 const tituloCasos = "Casos já testados (hipótese — o que se aprendeu):"
 
-// AppendCase anexa à técnica um caso testado (outro payload, outro caminho).
+// maxCasosPorTecnica limita quantos casos a seção "Casos já testados" guarda. Sem teto,
+// um card "quente" inchava a cada missão: o action=get devolvia a técnica inteira e o doc
+// gigante embutia mal na Gaiola, degradando a busca semântica. Mantém-se os mais recentes.
+const maxCasosPorTecnica = 12
+
+// casoSimilar é o limiar de Jaccard acima do qual dois casos são tratados como o mesmo.
+const casoSimilar = 0.8
+
+// AppendCase anexa à técnica um caso testado (outro payload, outro caminho). Deduplica por
+// semelhança (substring OU Jaccard de tokens, não só substring exata), limita a quantidade
+// de casos e preserva a 1ª linha da técnica (a única que o worker recebe no hint automático).
 // Repetido ou vazio, não muda nada; false = id inexistente.
 func (ks *KnowledgeStore) AppendCase(id, caso string) (Knowledge, bool) {
 	ks.mu.Lock()
@@ -315,18 +344,64 @@ func (ks *KnowledgeStore) AppendCase(id, caso string) (Knowledge, bool) {
 			continue
 		}
 		v := strings.Join(strings.Fields(caso), " ")
-		if key := normTitle(v); key == "" || strings.Contains(normTitle(q.Technique), key) {
+		key := normTitle(v)
+		if key == "" {
 			return *q, true
 		}
-		if !strings.Contains(q.Technique, tituloCasos) {
-			q.Technique = strings.TrimSpace(strings.TrimRight(q.Technique, "\n") + "\n\n" + tituloCasos)
+		head, casos := splitCasos(q.Technique)
+		// Já contido na própria técnica (fora da seção de casos)? nada a fazer.
+		if strings.Contains(normTitle(head), key) {
+			return *q, true
 		}
-		q.Technique = strings.TrimRight(q.Technique, "\n") + "\n- " + v
+		vtok := tokens(v)
+		for _, c := range casos {
+			ck := normTitle(c)
+			if ck == key || strings.Contains(ck, key) || jaccard(vtok, tokens(c)) >= casoSimilar {
+				return *q, true
+			}
+		}
+		casos = append(casos, v)
+		if len(casos) > maxCasosPorTecnica {
+			casos = casos[len(casos)-maxCasosPorTecnica:]
+		}
+		q.Technique = rebuildCasos(head, casos)
 		q.Updated = time.Now().Format(time.RFC3339)
 		ks.persist(q)
 		return *q, true
 	}
 	return Knowledge{}, false
+}
+
+// splitCasos separa a técnica em (cabeçalho, casos). O cabeçalho é tudo antes do rótulo
+// tituloCasos (ou a técnica inteira, se ele não existir); casos são as linhas "- ..." dele.
+func splitCasos(tech string) (head string, casos []string) {
+	i := strings.Index(tech, tituloCasos)
+	if i < 0 {
+		return strings.TrimRight(tech, "\n"), nil
+	}
+	head = strings.TrimRight(tech[:i], "\n")
+	for _, ln := range strings.Split(tech[i+len(tituloCasos):], "\n") {
+		ln = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ln), "- "))
+		if ln != "" {
+			casos = append(casos, ln)
+		}
+	}
+	return head, casos
+}
+
+// rebuildCasos remonta a técnica a partir do cabeçalho e dos casos (um por linha "- ").
+func rebuildCasos(head string, casos []string) string {
+	head = strings.TrimRight(head, "\n")
+	if len(casos) == 0 {
+		return head
+	}
+	var b strings.Builder
+	b.WriteString(head)
+	b.WriteString("\n\n" + tituloCasos)
+	for _, c := range casos {
+		b.WriteString("\n- " + c)
+	}
+	return b.String()
 }
 
 func mergeTags(a, b []string) []string {

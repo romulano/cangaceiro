@@ -19,6 +19,8 @@ import (
 
 const version = "1.0"
 
+const maxFrame = 32 << 20
+
 type wsConn struct {
 	conn net.Conn
 	r    *bufio.Reader
@@ -155,6 +157,9 @@ func (w *wsConn) readMessage() (byte, []byte, error) {
 		var maskKey [4]byte
 		if masked {
 			io.ReadFull(w.r, maskKey[:])
+		}
+		if length > maxFrame {
+			return 0, nil, fmt.Errorf("quadro WS grande demais: %d bytes (máx %d)", length, maxFrame)
 		}
 		data := make([]byte, length)
 		if _, err := io.ReadFull(w.r, data); err != nil {

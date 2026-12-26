@@ -88,11 +88,23 @@ func fail(format string, a ...any) {
 	os.Exit(2)
 }
 
+// failAfterBegin é o fail() para erros descobertos depois de o begin já ter sido
+// emitido: fecha o stream NDJSON com o end (ok:false) antes de sair, para não
+// deixar o -json com begin sem end.
+func failAfterBegin(msg string) {
+	fmt.Fprintf(os.Stderr, "erro: %s\n", msg)
+	usage()
+	emit(map[string]any{"kind": "end", "ok": false, "err": msg, "count": emitCnt,
+		"dur_ms": int(time.Since(t0).Milliseconds())})
+	os.Exit(2)
+}
+
 var (
 	emitMu  sync.Mutex
 	emitW   *bufio.Writer
 	emitOn  bool
 	emitCnt int
+	t0      time.Time
 )
 
 func emit(obj map[string]any) {
@@ -659,7 +671,7 @@ func modeTokens(ctx context.Context, p *prober, cfg *config, o *oracle) int {
 
 func modeBisect(ctx context.Context, p *prober, cfg *config, o *oracle) int {
 	if cfg.payload == "" {
-		fail("-mode bisect exige -payload")
+		failAfterBegin("-mode bisect exige -payload")
 	}
 	still := func(s string) bool {
 		if strings.TrimSpace(s) == "" {
@@ -735,7 +747,7 @@ func modeBisect(ctx context.Context, p *prober, cfg *config, o *oracle) int {
 
 func modeBypass(ctx context.Context, p *prober, cfg *config, o *oracle) int {
 	if cfg.payload == "" {
-		fail("-mode bypass exige -payload")
+		failAfterBegin("-mode bypass exige -payload")
 	}
 	orig := p.do(ctx, cfg.payload)
 	if !o.blocked(orig) {
@@ -883,7 +895,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	t0 := time.Now()
+	t0 = time.Now()
 	emit(map[string]any{"kind": "begin", "v": 1, "argv": os.Args[1:], "start": t0.UTC().Format(time.RFC3339)})
 
 	p := newProber(cfg)

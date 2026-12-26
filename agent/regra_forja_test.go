@@ -42,9 +42,9 @@ type spyTool struct {
 	ret  string
 }
 
-func (s *spyTool) Name() string                 { return s.name }
-func (s *spyTool) Description() string           { return s.name }
-func (s *spyTool) Schema() json.RawMessage       { return json.RawMessage(`{"type":"object"}`) }
+func (s *spyTool) Name() string            { return s.name }
+func (s *spyTool) Description() string     { return s.name }
+func (s *spyTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
 func (s *spyTool) Run(_ context.Context, a json.RawMessage) (string, error) {
 	s.runs++
 	s.last = string(a)
@@ -112,7 +112,7 @@ func TestRegraForjaBloqueiaConclusao(t *testing.T) {
 	llmc := &scriptChatter{steps: []llm.Message{
 		callMsg("forge_program", `{"name":"scan","purpose":"x"}`),
 		{Role: "assistant", Content: "Pronto, concluí a missão."}, // tenta encerrar sem usar — deve ser rejeitado
-		callMsg("program_run", `{"name":"scan"}`),                  // cumpre
+		callMsg("program_run", `{"name":"scan"}`),                 // cumpre
 	}}
 	a := newTestAgent(llmc, forge, prun)
 
@@ -154,12 +154,49 @@ func TestForjaQueFalhaNaoObriga(t *testing.T) {
 	}
 }
 
+// Forja IGNORADA (recusa informativa: já existe equivalente no arsenal) NÃO
+// cria obrigação e NÃO bloqueia a próxima ferramenta — o worker recebe a
+// mensagem (que traz o comando pronto) e segue. Regressão do bug em que a
+// recusa armava uma obrigação fantasma a um programa inexistente.
+func TestForjaIgnoradaNaoObriga(t *testing.T) {
+	forge := &spyToolIgnora{name: "forge_program", msg: `não forjei "x": o arsenal JÁ TEM "y" para isso — rode program_run name="y" args="-h"`}
+	rec := &spyTool{name: "record_finding"}
+	llmc := &scriptChatter{steps: []llm.Message{
+		callMsg("forge_program", `{"name":"x","purpose":"p"}`),
+		callMsg("record_finding", `{"nota":"segue"}`), // NÃO pode ser bloqueado
+	}}
+	a := newTestAgent(llmc, forge, rec)
+	if _, err := a.Run(context.Background(), "TAREFA"); err != nil {
+		t.Fatalf("Run devolveu erro: %v", err)
+	}
+	if a.pendingProgram != "" {
+		t.Errorf("recusa da forja não deveria criar obrigação, veio %q", a.pendingProgram)
+	}
+	if rec.runs != 1 {
+		t.Errorf("record_finding deveria rodar normalmente após a recusa (1x), rodou %d", rec.runs)
+	}
+}
+
+type spyToolIgnora struct {
+	name string
+	msg  string
+	runs int
+}
+
+func (s *spyToolIgnora) Name() string            { return s.name }
+func (s *spyToolIgnora) Description() string     { return s.name }
+func (s *spyToolIgnora) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (s *spyToolIgnora) Run(context.Context, json.RawMessage) (string, error) {
+	s.runs++
+	return "", &tool.ForjaIgnorada{Msg: s.msg}
+}
+
 type spyToolErr struct {
 	name string
 	runs int
 }
 
-func (s *spyToolErr) Name() string           { return s.name }
+func (s *spyToolErr) Name() string            { return s.name }
 func (s *spyToolErr) Description() string     { return s.name }
 func (s *spyToolErr) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
 func (s *spyToolErr) Run(context.Context, json.RawMessage) (string, error) {

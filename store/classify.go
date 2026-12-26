@@ -112,13 +112,13 @@ var domainKeywords = map[string][]string{
 	"ia-agentes":        {"llm", "prompt inject", "prompt-inject", "jailbreak", "mcp", " rag", "tool poison", "agent"},
 	"nuvem":             {"imds", "169.254.169.254", "metadata", "s3 bucket", " s3 ", "aws ", "azure", "gcp", "cloud", "nuvem"},
 	"acesso-identidade": {"idor", "bola", "authz", "authoriz", "autoriz", "autentic", "login", "senha", "password", "session", "sessão", "cookie", "oauth", "saml", "jwt", "mass assignment", "mass-assignment", "parameter pollution", "privil", "account", "conta", "2fa", "otp", "recuper", "revog", "revoc", "revok"},
-	"injecao":           {"sql", "nosql", "ssti", "template inject", "command inj", "comando", "xxe", "lfi", "rfi", "path traversal", "traversal", "xss", "inject", "injeç"},
+	"injecao":           {"sql", "nosql", "ssti", "template inject", "command inj", "comando", "xxe", "lfi", "rfi", "path traversal", "traversal", "xss", "inject", "injeç", "smuggling", "desync", "request smuggling", "http request smuggling", "prototype pollution", "prototype-pollution", "proto pollution"},
 	"ssrf-redirect":     {"ssrf", "server-side request", "open redirect", "redirect", "csrf", "request forgery"},
 	"arquivos-exec":     {"upload", "deserial", "desserial", "imagemagick", "ghostscript", "ffmpeg", "webshell", "file write"},
 	"api":               {"graphql", "introspection", "rest api", " api "},
 	"cripto":            {"crypto", "cripto", " tls", " ssl", "cipher", "cifra", "hmac", "assinatura", "certificad"},
 	"logica-negocio":    {"logic", "lógica", "logica", "race", "toctou", "business", "negócio", "negocio", "workflow"},
-	"config-exposicao":  {"misconfig", "config", "cors", "header", "logging", "supply chain", "supply-chain", "secret", "segredo", "integrity", "integridade", "exposto", "exposure", ".git", "backup"},
+	"config-exposicao":  {"misconfig", "config", "cors", "header", "logging", "supply chain", "supply-chain", "dependency confusion", "dependency-confusion", "cache poison", "cache deception", "web cache", "secret", "segredo", "integrity", "integridade", "exposto", "exposure", ".git", "backup"},
 	"rede-infra":        {"portscan", "port scan", "porta", " smb", "snmp", " rpc", "nbt", " ftp", "telnet", "mongo", "redis", "mysql", "mssql", "postgres", "database", "netbios"},
 	"binario":           {"use after free", "use-after-free", "uaf", "double free", "buffer overflow", "heap overflow", "stack overflow", "format string", "ropchain", "rop chain", "shellcode", "kernel", "pwn", "memory corruption", "corrupção de memória", "type confusion", "tcache", "kaslr", "smep", "qemu"},
 	"posexploracao":     {"privesc", "privilege escalation", "escalon", "pivot", "persist", "kubernetes", "k8s", "container", "docker", "suid", "sudo"},
@@ -145,13 +145,65 @@ func Classify(category string, tags []string, title string) string {
 				continue
 			}
 			for _, kw := range domainKeywords[d] {
-				if strings.Contains(hay, kw) {
+				if kwMatch(hay, kw) {
 					return d
 				}
 			}
 		}
 	}
 	return DomainOther
+}
+
+// kwMatch casa a palavra-chave kw contra hay (já em minúsculas). Uma frase ou um
+// token que embute separador (espaço ou ponto) casa por substring literal — já vem
+// guardado. Um token ÚNICO exige fronteira de palavra à ESQUERDA: assim "sql" casa
+// "sqli"/"sql injection" mas NÃO "mysql"/"mssql" (que o domínio rede-infra reivindica),
+// sem quebrar os radicais que casam por prefixo ("authoriz", "kerber", "injeç").
+func kwMatch(hay, kw string) bool {
+	if kw == "" {
+		return false
+	}
+	if strings.ContainsAny(kw, " .") {
+		return strings.Contains(hay, kw)
+	}
+	for from := 0; ; {
+		i := strings.Index(hay[from:], kw)
+		if i < 0 {
+			return false
+		}
+		i += from
+		if i == 0 || !isWordByte(hay[i-1]) {
+			return true
+		}
+		from = i + 1
+	}
+}
+
+// NormalizeDomain mapeia um domínio vindo de FORA (ex.: informado pelo LLM na
+// ferramenta knowledge) para um slug canônico de DomainOrder. Aceita o próprio slug,
+// um sinônimo de categoria (sqli→injecao), o prefixo "ad-" e, por fim, tenta classificar
+// por palavra-chave (mysql→rede-infra). Devolve "" quando não reconhece — para o chamador
+// buscar SEM filtro, em vez de aplicar um filtro de domínio que casaria zero em silêncio.
+func NormalizeDomain(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return ""
+	}
+	for _, d := range DomainOrder {
+		if s == d {
+			return s
+		}
+	}
+	if d, ok := catDomain[s]; ok {
+		return d
+	}
+	if strings.HasPrefix(s, "ad-") {
+		return "active-directory"
+	}
+	if d := Classify("", []string{s}, ""); d != DomainOther {
+		return d
+	}
+	return ""
 }
 
 // classRow é o mínimo que o construtor do mapa precisa de cada item.

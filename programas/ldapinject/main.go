@@ -259,7 +259,7 @@ func (e *extractor) emit(v string) {
 	e.seen[v] = true
 	e.found = append(e.found, v)
 	if *flJSON {
-		b, _ := json.Marshal(map[string]any{"event": "ldap_value", "attr": e.attr, "value": v})
+		b, _ := json.Marshal(map[string]any{"kind": "entry", "tool": "ldapinject", "attr": e.attr, "value": v})
 		fmt.Fprintln(e.out, string(b))
 	} else {
 		fmt.Fprintf(e.out, "%s: %s\n", e.attr, v)
@@ -326,6 +326,24 @@ func (e *extractor) walk(prefix string, depth int) {
 	}
 }
 
+func emitJSON(out *bufio.Writer, obj map[string]any) {
+	b, _ := json.Marshal(obj)
+	fmt.Fprintln(out, string(b))
+	out.Flush()
+}
+
+func emitEnd(out *bufio.Writer, start time.Time, ok bool, count int, errMsg string) {
+	if !*flJSON {
+		return
+	}
+	e := map[string]any{"kind": "end", "tool": "ldapinject", "ok": ok,
+		"count": count, "dur_ms": time.Since(start).Milliseconds()}
+	if errMsg != "" {
+		e["err"] = errMsg
+	}
+	emitJSON(out, e)
+}
+
 func main() {
 	flag.Var(&flHeaders, "H", "header extra \"K: V\"; repetível")
 	flag.Var(&flAttrs, "attrs", "atributo adicional a extrair; repetível (soma-se a -attr)")
@@ -366,16 +384,23 @@ func main() {
 		return
 	}
 
+	if *flJSON {
+		emitJSON(out, map[string]any{"kind": "begin", "tool": "ldapinject", "v": 1,
+			"argv": os.Args[1:], "start": start.UTC().Format(time.RFC3339)})
+	}
+
 	if *flCalib {
 		t, errT := o.ask(build("(objectClass=*)"))
 		f, errF := o.ask(build("(objectClass=ldapinjectNaoExiste)"))
 		if errT != nil || errF != nil {
 			fmt.Fprintf(os.Stderr, "calibração falhou: %v %v\n", errT, errF)
+			emitEnd(out, start, false, 0, "calibração falhou")
 			os.Exit(1)
 		}
 		if !t || f {
 			fmt.Fprintf(os.Stderr, "calibração falhou: sempre-verdadeiro=%v sempre-falso=%v\n", t, f)
 			fmt.Fprintf(os.Stderr, "ajuste -tmpl (parênteses do filtro do alvo) ou -mr\n")
+			emitEnd(out, start, false, 0, "calibração falhou")
 			os.Exit(1)
 		}
 		if *flVerbose {
@@ -406,4 +431,10 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "\nldapinject: %d valor(es) em %s — %d requisições, %d erro(s)\n",
 		total, time.Since(start).Round(time.Millisecond), atomic.LoadInt64(&o.reqs), atomic.LoadInt64(&o.errs))
+
+	errMsg := ""
+	if ctx.Err() != nil {
+		errMsg = "interrompido por sinal"
+	}
+	emitEnd(out, start, ctx.Err() == nil, total, errMsg)
 }

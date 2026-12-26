@@ -115,6 +115,46 @@ func TestSweepNaoRenomeiaExtensaoIntrinseca(t *testing.T) {
 	}
 }
 
+func TestSweepSemCriterioNaoViraCritQuandoAlvoAceitaTudo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(1 << 20)
+		fn := ""
+		if _, fh, err := r.FormFile("file"); err == nil {
+			fn = fh.Filename
+		}
+		w.WriteHeader(200)
+		w.Write([]byte("OK uploaded " + fn))
+	}))
+	defer srv.Close()
+
+	o := &options{method: "POST", field: "file", url: srv.URL, sweep: true, timeout: 10 * time.Second}
+	if venc, achou := sweepPayloads(context.Background(), srv.Client(), o); achou {
+		t.Fatalf("falso positivo: sem critério e com alvo que aceita tudo igual ao controle, não pode haver crit (venceu %q)", venc)
+	}
+}
+
+func TestSweepSemCriterioCritQuandoDifereDoControle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(1 << 20)
+		fn := ""
+		if _, fh, err := r.FormFile("file"); err == nil {
+			fn = fh.Filename
+		}
+		if strings.HasSuffix(fn, ".txt") {
+			http.Error(w, "benign files not allowed", 403)
+			return
+		}
+		w.WriteHeader(200)
+		w.Write([]byte("OK uploaded " + fn))
+	}))
+	defer srv.Close()
+
+	o := &options{method: "POST", field: "file", url: srv.URL, sweep: true, timeout: 10 * time.Second}
+	if _, achou := sweepPayloads(context.Background(), srv.Client(), o); !achou {
+		t.Fatal("o payload perigoso foi aceito onde o controle benigno (.txt) foi recusado — isso difere do controle e deve virar crit")
+	}
+}
+
 func TestDiagnosticoRejeicaoSeparaEnviadoDeNaoEnviado(t *testing.T) {
 	const msg = "Only .so plugin files are allowed"
 

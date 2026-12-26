@@ -248,10 +248,8 @@ func main() {
 	}
 
 	bases := map[string]oraculo{}
-	if temDaLista(payloads) {
-		for _, pt := range pontos {
-			bases[pt.String()] = medirBase(ctx, cliente, req, pt, o.maxCorpo, lim)
-		}
+	for _, pt := range pontos {
+		bases[pt.String()] = medirBase(ctx, cliente, req, pt, o.maxCorpo, lim)
 	}
 
 	tipo := make(chan resultado, 16)
@@ -346,15 +344,6 @@ func tetoEmTexto(rate float64, total int) string {
 	return fmt.Sprintf(", a no máximo %g req/s (~%s)", rate, d.Round(time.Second))
 }
 
-func temDaLista(ps []payload) bool {
-	for _, p := range ps {
-		if p.DaLista {
-			return true
-		}
-	}
-	return false
-}
-
 func medirBase(ctx context.Context, c *http.Client, p *pedido, pt ponto, max int64, lim *limitador) oraculo {
 	valor := "/nao-existe-" + marcadorNovo() + "/x"
 	r, err := p.Montar(pt, valor)
@@ -372,7 +361,7 @@ func medirBase(ctx context.Context, c *http.Client, p *pedido, pt ponto, max int
 	lim.observar(resp)
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, max))
 	return oraculo{Status: resp.StatusCode, Tamanho: len(b),
-		Amostra: primeirasLinhas(string(b), 3), Valido: true}
+		Amostra: primeirasLinhas(string(b), 3), Corpo: string(b), Valido: true}
 }
 
 func tentar(ctx context.Context, c *http.Client, p *pedido, pt ponto, pay payload, max int64, base oraculo, lim *limitador) (resultado, bool) {
@@ -396,7 +385,14 @@ func tentar(ctx context.Context, c *http.Client, p *pedido, pt ponto, pay payloa
 	ms := time.Since(t0).Milliseconds()
 
 	if ver := avaliar(pay, corpo); ver.Confirmado {
-		return resultado{Ponto: pt, Pay: pay, Ver: ver, Status: resp.StatusCode, Ms: ms}, true
+		// Baseline: se a mesma assinatura já aparece na resposta de controle
+		// (caminho inexistente), ela faz parte da página — não é prova de leitura.
+		if pay.Prova == "" || !base.Valido {
+			return resultado{Ponto: pt, Pay: pay, Ver: ver, Status: resp.StatusCode, Ms: ms}, true
+		}
+		if _, naBase := bateProva(pay.Prova, base.Corpo); !naBase {
+			return resultado{Ponto: pt, Pay: pay, Ver: ver, Status: resp.StatusCode, Ms: ms}, true
+		}
 	}
 	if pay.DaLista && pay.Prova == "" {
 		if dif, porque := base.difere(resp.StatusCode, len(b), corpo); dif {

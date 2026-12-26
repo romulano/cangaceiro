@@ -212,14 +212,7 @@ func run(o *options) int {
 	dateStamp := now.Format("20060102")
 
 	headers := buildSignedHeaders(o, hostHdr, payloadHash, amzDate)
-	canonicalRequest := strings.Join([]string{
-		o.method,
-		canonicalURI,
-		signingURL.RawQuery,
-		strings.TrimRight(headers, "\n"),
-		signedHeadersList(headers),
-		payloadHash,
-	}, "\n")
+	canonicalRequest := buildCanonicalRequest(o.method, canonicalURI, signingURL.RawQuery, headers, payloadHash)
 
 	credScope := strings.Join([]string{dateStamp, o.region, o.service, "aws4_request"}, "/")
 	stringToSign := strings.Join([]string{
@@ -382,6 +375,19 @@ func signedHeadersList(headerBlock string) string {
 		}
 	}
 	return strings.Join(names, ";")
+}
+
+// buildCanonicalRequest monta o canonical request SigV4. O bloco 'headers' ja termina
+// em '\n'; juntar com '\n' preserva a linha em branco exigida antes de SignedHeaders.
+func buildCanonicalRequest(method, canonicalURI, canonicalQuery, headers, payloadHash string) string {
+	return strings.Join([]string{
+		method,
+		canonicalURI,
+		canonicalQuery,
+		headers,
+		signedHeadersList(headers),
+		payloadHash,
+	}, "\n")
 }
 
 func parseHeaderBlock(headerBlock string) http.Header {

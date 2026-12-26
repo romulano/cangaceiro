@@ -75,16 +75,22 @@ func TestSudoAchados(t *testing.T) {
 	}
 }
 
-func TestArgvDoBeginSaiInteiro(t *testing.T) {
+func TestArgvDoBeginMascaraSenha(t *testing.T) {
 	argv := []string{"alvo.lab", "-u", "rhbackup", "-pw", "Bkp@Server#2024", "-json"}
-	achou := false
-	for _, a := range argv {
+	san := sanitizeArgv(argv)
+	for _, a := range san {
 		if strings.Contains(a, "Bkp@Server#2024") {
-			achou = true
+			t.Fatalf("a senha NAO pode aparecer no argv do begin: %v", san)
 		}
 	}
-	if !achou {
-		t.Fatal("a senha tem de aparecer no argv registrado")
+	mascarada := false
+	for i, a := range san {
+		if a == "-pw" && i+1 < len(san) && san[i+1] == "***" {
+			mascarada = true
+		}
+	}
+	if !mascarada {
+		t.Fatalf("o valor de -pw tem de vir mascarado por ***: %v", san)
 	}
 }
 

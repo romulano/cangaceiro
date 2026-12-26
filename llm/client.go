@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,6 +21,10 @@ type Chatter interface {
 type TransientError struct {
 	Status int
 	Err    error
+	// RetryAfter, quando > 0, é o tempo que o servidor pediu para esperar antes
+	// de tentar de novo (cabeçalho Retry-After em 429/503). O laço de retry o
+	// honra no lugar do backoff exponencial.
+	RetryAfter time.Duration
 }
 
 func (e *TransientError) Error() string {
@@ -156,12 +161,19 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool) (Me
 
 	attempts := c.retries() + 1
 	var lastErr error
+	var retryAfter time.Duration
 	for attempt := 0; attempt < attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return Message{}, "", err
 		}
 		if attempt > 0 {
-			if !sleepBackoff(ctx, c.backoff(), attempt) {
+			if retryAfter > 0 {
+				// O servidor pediu explicitamente Retry-After: respeita-o em vez
+				// do backoff (evita martelar um 429/503 antes da janela pedida).
+				if !sleepFor(ctx, retryAfter) {
+					return Message{}, "", ctx.Err()
+				}
+			} else if !sleepBackoff(ctx, c.backoff(), attempt) {
 				return Message{}, "", ctx.Err()
 			}
 		}
@@ -172,6 +184,11 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool) (Me
 		lastErr = err
 		if !transient {
 			return Message{}, "", err
+		}
+		retryAfter = 0
+		var te *TransientError
+		if errors.As(err, &te) {
+			retryAfter = te.RetryAfter
 		}
 	}
 	if te, ok := lastErr.(*TransientError); ok {
@@ -209,7 +226,7 @@ func (c *Client) chatOnce(ctx context.Context, body []byte) (msg Message, finish
 	}
 	defer resp.Body.Close()
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, readErr := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		detail := strings.TrimSpace(string(raw))
 		var parsed chatResponse
@@ -218,9 +235,23 @@ func (c *Client) chatOnce(ctx context.Context, body []byte) (msg Message, finish
 		}
 		e := fmt.Errorf("LLM %d: %s", resp.StatusCode, detail)
 		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
-			return Message{}, "", true, &TransientError{Status: resp.StatusCode, Err: e}
+			return Message{}, "", true, &TransientError{
+				Status:     resp.StatusCode,
+				Err:        e,
+				RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+			}
 		}
 		return Message{}, "", false, e
+	}
+
+	// Erro ao ler um corpo 200: o stream foi cortado no meio (conexão/proxy
+	// caiu). Tratar como transitório e tentar de novo — descartar o erro aqui
+	// transformava uma resposta truncada num erro permanente de parse.
+	if readErr != nil {
+		return Message{}, "", true, &TransientError{
+			Status: resp.StatusCode,
+			Err:    fmt.Errorf("resposta do LLM truncada (corpo interrompido): %w", readErr),
+		}
 	}
 
 	var parsed chatResponse
@@ -256,6 +287,47 @@ func sleepBackoff(ctx context.Context, base time.Duration, attempt int) bool {
 	case <-t.C:
 		return true
 	}
+}
+
+// sleepFor dorme exatamente d (respeitando o cancelamento do contexto), com um
+// teto de proteção: um Retry-After absurdo não deve travar o worker por horas.
+func sleepFor(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	if d > 2*time.Minute {
+		d = 2 * time.Minute
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// parseRetryAfter lê o cabeçalho Retry-After (RFC 7231): ou um número de
+// segundos (delta), ou uma data HTTP. Devolve 0 quando ausente/ilegível/no
+// passado — aí o laço de retry cai no backoff normal.
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if ts, err := http.ParseTime(v); err == nil {
+		if d := time.Until(ts); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 func IsEmptyResponse(msg Message, finish string) bool {

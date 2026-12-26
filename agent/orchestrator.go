@@ -60,8 +60,12 @@ type Mission struct {
 	MaxDuration time.Duration
 	Lang        string
 	Notes       *NoteBox
-	Skills      *store.SkillStore
-	Knowledge   *store.KnowledgeStore
+	// Runs: registro dos runs ATIVOS, para o operador matar um worker pela tag
+	// (via /api/runs) sem passar pelo planner nem derrubar a missão. nil = sem
+	// controle individual (ainda dá para cancelar a missão toda).
+	Runs      *RunRegistry
+	Skills    *store.SkillStore
+	Knowledge *store.KnowledgeStore
 	// Integrations traz vulnerabilidades de código de sistemas externos (aba Integração).
 	Integrations *integ.Hub
 	Briefing     []BriefingFile
@@ -413,6 +417,39 @@ func (m *Mission) runEnd(tag string) {
 	}
 }
 
+// drainDone espera os `running` workers em voo reportarem no canal done, mas com
+// TETO de tempo: se um worker travar num tool/chamada que ignora o cancelamento
+// do context, ele nunca reporta e, sem este teto, o dreno (e portanto todo o
+// cancelamento da missão) ficaria preso para sempre — foi exatamente o que
+// deixou uma missão "sem querer ser cancelada". Passado o prazo, seguimos sem
+// esperar: a goroutine presa é descartada e morre quando o tool finalmente
+// retorna (ou com o processo). Devolve quantos ainda não reportaram.
+func (m *Mission) drainDone(done <-chan workerDone, running int) int {
+	if running <= 0 {
+		return 0
+	}
+	t := time.NewTimer(90 * time.Second)
+	defer t.Stop()
+	for running > 0 {
+		select {
+		case <-done:
+			running--
+		case <-t.C:
+			m.notef("\033[33m⏱ %d run(s) não responderam ao cancelamento em 90s — seguindo sem esperar (goroutine descartada).\033[0m\n", running)
+			// Os retardatários ainda enviam em `done` ao terminar; sem um leitor,
+			// acima da capacidade do buffer eles bloqueariam para sempre (vazando
+			// goroutines). Drena os que faltam numa goroutine destacada.
+			go func(n int) {
+				for i := 0; i < n; i++ {
+					<-done
+				}
+			}(running)
+			return 0
+		}
+	}
+	return 0
+}
+
 type workerDone struct {
 	key        string
 	conclusive bool
@@ -451,24 +488,29 @@ func hasVerdict(text string) bool {
 
 func verdictOf(text string) string {
 	best, bestIdx := "", -1
+	// Preferimos o veredito declarado por ÚLTIMO no texto: a frase final é a
+	// conclusão do worker. Menções anteriores (muitas vezes em CAIXA ALTA, dentro
+	// da narração ou citando a própria hipótese) não devem sobrepor o veredito
+	// final — por isso tomamos a ÚLTIMA ocorrência de cada marcador e escolhemos
+	// a de maior posição.
 	consider := func(name string, idx int) {
-		if idx >= 0 && (bestIdx == -1 || idx < bestIdx) {
+		if idx > bestIdx {
 			best, bestIdx = name, idx
 		}
 	}
-	if loc := reConfirmada.FindStringIndex(text); loc != nil {
-		consider("confirmada", loc[0])
+	if locs := reConfirmada.FindAllStringIndex(text, -1); len(locs) > 0 {
+		consider("confirmada", locs[len(locs)-1][0])
 	}
-	consider("confirmada", strings.Index(text, "证实"))
-	if loc := reRefutada.FindStringIndex(text); loc != nil {
-		consider("refutada", loc[0])
+	consider("confirmada", strings.LastIndex(text, "证实"))
+	if locs := reRefutada.FindAllStringIndex(text, -1); len(locs) > 0 {
+		consider("refutada", locs[len(locs)-1][0])
 	}
-	consider("refutada", strings.Index(text, "推翻"))
-	if loc := reParcial.FindStringIndex(text); loc != nil {
-		consider("parcial", loc[0])
+	consider("refutada", strings.LastIndex(text, "推翻"))
+	if locs := reParcial.FindAllStringIndex(text, -1); len(locs) > 0 {
+		consider("parcial", locs[len(locs)-1][0])
 	}
-	if loc := reInconclusiva.FindStringIndex(text); loc != nil {
-		consider("inconclusiva", loc[0])
+	if locs := reInconclusiva.FindAllStringIndex(text, -1); len(locs) > 0 {
+		consider("inconclusiva", locs[len(locs)-1][0])
 	}
 	return best
 }
@@ -550,11 +592,15 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 		tc := canonTecnica(step.Tecnica)
 		dispatchedTec[tc] = true
 		m.setHidTech(hid, tc)
-		go func(step Step, tag, hid string) {
-			conclusive, verdict, goalMet := m.runWorker(store.WithHyp(workCtx, hid), goal, step, tag)
+		wctx, wcancel := context.WithCancel(workCtx)
+		m.Runs.add(tag, step.Text, hid, wcancel)
+		go func(step Step, tag, hid string, wctx context.Context, wcancel context.CancelFunc) {
+			defer wcancel()
+			conclusive, verdict, goalMet := m.runWorker(store.WithHyp(wctx, hid), goal, step, tag)
+			m.Runs.remove(tag)
 			m.runEnd(tag)
 			done <- workerDone{key: step.Text, conclusive: conclusive, verdict: verdict, hyp: hid, goalMet: goalMet}
-		}(step, tag, hid)
+		}(step, tag, hid, wctx, wcancel)
 	}
 
 	dispatchNotes := func() {
@@ -578,11 +624,15 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			running++
 			opStep := Step{Text: operatorStepText(note, m.zh())}
 			hid := m.beginHyp(opStep, round, tag)
-			go func(tag, key, hid string, opStep Step) {
-				conclusive, verdict, goalMet := m.runWorker(store.WithHyp(workCtx, hid), goal, opStep, tag)
+			wctx, wcancel := context.WithCancel(workCtx)
+			m.Runs.add(tag, opStep.Text, hid, wcancel)
+			go func(tag, key, hid string, opStep Step, wctx context.Context, wcancel context.CancelFunc) {
+				defer wcancel()
+				conclusive, verdict, goalMet := m.runWorker(store.WithHyp(wctx, hid), goal, opStep, tag)
+				m.Runs.remove(tag)
 				m.runEnd(tag)
 				done <- workerDone{key: key, conclusive: conclusive, verdict: verdict, hyp: hid, goalMet: goalMet}
-			}(tag, key, hid, opStep)
+			}(tag, key, hid, opStep, wctx, wcancel)
 		}
 	}
 
@@ -689,10 +739,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			if timedOut(ctx) {
 				break
 			}
-			for running > 0 {
-				<-done
-				running--
-			}
+			running = m.drainDone(done, running)
 			return err
 		}
 		plan = newPlan
@@ -710,7 +757,8 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			}
 			break
 		}
-		findBase, capBase := m.maxFindingID(), m.maxCapID()
+		baseSnap := m.snapshot() // marca d'água do início da rodada (um só read do Store)
+		findBase, capBase := baseSnap.maxFindingID(), baseSnap.maxCapID()
 		dispatchReady(plan, ready)
 		if running == 0 {
 			m.notef("(sem passos pendentes)\n")
@@ -763,13 +811,18 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 				waited = true
 			}
 		}
+		// Um snapshot por rodada, logo após o drain do done: as decisões de fim de
+		// rodada (objetivo, sync de capacidades, progresso, encadeamento, moedas) leem
+		// todas a MESMA fatia, em vez de cada uma reconsultar o Store — antes o mesmo
+		// estado era recopiado ~uma dúzia de vezes por rodada.
+		endSnap := m.snapshot()
 		// Short-circuit do OBJETIVO: um worker declarou OBJETIVO CUMPRIDO com
 		// veredito CONFIRMADA. Só encerro se também houver achado registrado na
 		// missão (trava anti-falso-positivo: declaração sem prova não para a
 		// missão). Evita gastar rodadas/replanejamentos depois do objetivo já
 		// cumprido e comprovado.
 		if goalThisRound {
-			if _, d := m.progressCounts(); d > 0 {
+			if len(endSnap.finds) > 0 {
 				m.notef("\033[32m✓ objetivo da missão cumprido e comprovado (worker: OBJETIVO CUMPRIDO + CONFIRMADA, com achado registrado) — encerrando.\033[0m\n")
 				if running > 0 {
 					m.notef("\033[90m   (encerrando %d run(s) em andamento…)\033[0m\n", running)
@@ -779,9 +832,9 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 			}
 			m.notef("\033[33m[objetivo] worker declarou OBJETIVO CUMPRIDO mas nenhum achado foi registrado — ignorando e seguindo (exige prova).\033[0m\n")
 		}
-		m.syncCapsFromFindings()
-		a, d := m.progressCounts()
-		c := m.capsCount()
+		endSnap.caps = append(endSnap.caps, m.syncCapsFromFindingsFrom(endSnap)...)
+		a, d := len(endSnap.assets), len(endSnap.finds)
+		c := len(endSnap.caps)
 		newFinding := d > m.lastFindings
 		if roundIsProgress(newFinding, freshThisRound) {
 			m.noProgress = 0
@@ -799,7 +852,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 		}
 		m.lastAssets, m.lastFindings, m.lastCaps = a, d, c
 		if len(dispatchedTec) > 0 {
-			m.settleCoins(dispatchedTec, m.producedTechSince(findBase, capBase))
+			m.settleCoins(dispatchedTec, m.producedTechSinceFrom(endSnap, findBase, capBase))
 			if s := m.saldoStr(); s != "" {
 				m.notef("\033[90m💰 %s\033[0m\n", s)
 			}
@@ -812,10 +865,7 @@ func (m *Mission) Run(ctx context.Context, goal string) error {
 	} else if errors.Is(ctx.Err(), context.Canceled) && running > 0 {
 		m.notef("\033[33m⏹ cancelamento do operador recebido — encerrando %d run(s) em andamento…\033[0m\n", running)
 	}
-	for running > 0 {
-		<-done
-		running--
-	}
+	running = m.drainDone(done, running)
 
 	if timedOut(ctx) {
 		m.notef("\n\033[33m⏲ teto de tempo de %s atingido — missão encerrada no prazo.\033[0m\n", fmtDur(m.MaxDuration))
@@ -1161,15 +1211,16 @@ func (m *Mission) plan(ctx context.Context, goal string, prev []Step) ([]Step, [
 	if len(m.starved) > 0 {
 		starvedMsg = starvedHeader(m.zh(), strings.Join(m.starved, ", "), m.saldoStr()) + "\n"
 	}
+	planSnap := m.snapshot() // um snapshot por plan(): factsSummaryFrom + missionMaturityFrom leem a mesma fatia
 	baseUser := fmt.Sprintf("%s%s%s%sObjetivo da missão:\n%s\n\nEscopo autorizado: %s\n\n%s\n\n%s\n\nProduza/atualize a todolist via set_plan.",
-		opMsg, exhMsg, stalledMsg, starvedMsg, goal, m.ScopeDesc, m.factsSummary(), planSummary(prev))
+		opMsg, exhMsg, stalledMsg, starvedMsg, goal, m.ScopeDesc, m.factsSummaryFrom(planSnap), planSummary(prev))
 	if poolN := m.Workers; poolN > 1 {
 		baseUser += fmt.Sprintf("\n\nPARALELISMO: %d workers validam hipóteses ao MESMO tempo. Em 'ready' devolva ATÉ %d hipóteses INDEPENDENTES e de CLASSES DIFERENTES (ex.: IDOR/BOLA, mass-assignment, upload→webshell, traversal/LFI, forja/segredo fraco de JWT, SQLi, authz) para encher TODAS as vagas — NÃO devolva só 1-2 quando há mais superfície independente a tocar. Cadeias dependentes seguem serializadas; só reduza se de fato não houver tantas hipóteses prontas e independentes.", poolN, poolN)
 	}
 	if ib := m.integrationDetectedBrief(ctx); ib != "" {
 		baseUser += "\n" + ib
 	}
-	lvl := m.missionMaturity()
+	lvl := missionMaturityFrom(planSnap)
 	baseUser += "\n\n" + hypothesisStyleDirective(lvl, m.zh())
 	if lvl >= 1 {
 		if led := m.hypothesisLedgerSummary(); led != "" {
@@ -1599,43 +1650,87 @@ func workerTask(s Step) string {
 	return t
 }
 
-func (m *Mission) factsSummary() string {
-	task := m.Store.CurrentTask()
-	facts := m.Store.FactsFor(task)
-	finds := m.Store.FindingsFor(task)
-	assets := m.Store.AssetsFor(task)
+// missionSnapshot é um retrato, num instante, dos fatos/achados/ativos/capacidades da
+// tarefa em curso. O laço de missão tira UM snapshot por ponto quiescente e o repassa às
+// funções de fim de rodada e ao plan(), em vez de cada uma reconsultar o Store (que copia a
+// lista inteira e toma o mutex) — antes o mesmo estado era recopiado ~uma dúzia de vezes por
+// rodada. Os métodos públicos de leitura (factsSummary, knowledgeScore, progressCounts…)
+// seguem lendo o estado fresco a cada chamada, então testes e chamadores avulsos não mudam.
+type missionSnapshot struct {
+	facts  []store.Fact
+	finds  []store.Finding
+	assets []store.Asset
+	caps   []store.Capability
+}
+
+func (m *Mission) snapshot() *missionSnapshot {
+	s := &missionSnapshot{}
+	if m.Store == nil {
+		return s
+	}
+	t := m.Store.CurrentTask()
+	s.facts = m.Store.FactsFor(t)
+	s.finds = m.Store.FindingsFor(t)
+	s.assets = m.Store.AssetsFor(t)
+	s.caps = m.Store.CapabilitiesFor(t)
+	return s
+}
+
+func (s *missionSnapshot) maxFindingID() int64 {
+	var mx int64
+	for _, f := range s.finds {
+		if f.ID > mx {
+			mx = f.ID
+		}
+	}
+	return mx
+}
+
+func (s *missionSnapshot) maxCapID() int64 {
+	var mx int64
+	for _, c := range s.caps {
+		if c.ID > mx {
+			mx = c.ID
+		}
+	}
+	return mx
+}
+
+func (m *Mission) factsSummary() string { return m.factsSummaryFrom(m.snapshot()) }
+
+func (m *Mission) factsSummaryFrom(s *missionSnapshot) string {
 	var b strings.Builder
-	if len(assets) > 0 {
+	if len(s.assets) > 0 {
 		b.WriteString("Ativos descobertos:\n")
-		for _, a := range assets {
+		for _, a := range s.assets {
 			fmt.Fprintf(&b, "- [%s] %s\n", a.Type, a.Value)
 		}
 	}
-	if len(facts) == 0 {
+	if len(s.facts) == 0 {
 		b.WriteString("Fatos coletados até agora: (nenhum)\n")
 	} else {
 		b.WriteString("Fatos coletados até agora:\n")
 		start := 0
-		if len(facts) > maxFactsInPrompt {
-			start = len(facts) - maxFactsInPrompt
+		if len(s.facts) > maxFactsInPrompt {
+			start = len(s.facts) - maxFactsInPrompt
 		}
-		for _, f := range facts[start:] {
+		for _, f := range s.facts[start:] {
 			fmt.Fprintf(&b, "- #%d [%s] %s — %s\n", f.ID, f.Confidence, f.Target, f.Summary)
 		}
 	}
-	if len(finds) > 0 {
-		fmt.Fprintf(&b, "Achados confirmados até agora: %d\n", len(finds))
-		for _, f := range finds {
+	if len(s.finds) > 0 {
+		fmt.Fprintf(&b, "Achados confirmados até agora: %d\n", len(s.finds))
+		for _, f := range s.finds {
 			fmt.Fprintf(&b, "- #%d [%s] %s (%s)\n", f.ID, f.Severity, f.Title, f.Target)
 		}
 	}
-	if caps := m.Store.CapabilitiesFor(task); len(caps) > 0 {
+	if len(s.caps) > 0 {
 		if m.zh() {
 			b.WriteString("\n已确认的攻击能力/原语(已经是你的——不要再测;请从它们出发向目标串联下一环):\n")
 		} else {
 			b.WriteString("\nCAPACIDADES/PRIMITIVAS CONFIRMADAS (JÁ SÃO SUAS — não re-teste; a PRÓXIMA hipótese deve ENCADEAR a partir delas rumo ao objetivo):\n")
 		}
-		for _, c := range caps {
+		for _, c := range s.caps {
 			fmt.Fprintf(&b, "- [%s] %s", c.Kind, c.Summary)
 			if c.Target != "" {
 				fmt.Fprintf(&b, " @ %s", c.Target)
@@ -1753,13 +1848,19 @@ func (m *Mission) validOrigins(origins []string) []string {
 // encadeável vire também uma CAPACIDADE confirmada — mesmo que o worker não tenha
 // chamado record_capability. Assim o planejador sempre enxerga "o que já é meu" e
 // encadeia a partir dali, sem depender da disciplina do modelo.
-func (m *Mission) syncCapsFromFindings() {
+func (m *Mission) syncCapsFromFindings() { m.syncCapsFromFindingsFrom(m.snapshot()) }
+
+// syncCapsFromFindingsFrom deriva capacidades dos achados do snapshot e grava as NOVAS no
+// Store. Deduplica contra as capacidades do snapshot e contra as que ela mesma acabou de
+// criar nesta passada — sem reconsultar o Store a cada gravação, como antes. Devolve as
+// capacidades novas para o chamador acrescentá-las ao mesmo snapshot, em vez de reler.
+func (m *Mission) syncCapsFromFindingsFrom(s *missionSnapshot) []store.Capability {
 	if m.Store == nil {
-		return
+		return nil
 	}
-	task := m.Store.CurrentTask()
-	existing := m.Store.CapabilitiesFor(task)
-	for _, f := range m.Store.FindingsFor(task) {
+	existing := append([]store.Capability(nil), s.caps...)
+	var novas []store.Capability
+	for _, f := range s.finds {
 		kind := store.ClassifyCapabilityKind(f.Title + " " + f.Detail)
 		if kind == "" {
 			continue
@@ -1774,12 +1875,15 @@ func (m *Mission) syncCapsFromFindings() {
 		if dup {
 			continue
 		}
-		m.Store.SaveCapability(store.Capability{
+		novaCap := store.Capability{
 			Kind: kind, Target: f.Target, Summary: f.Title, PoC: firstLineN(f.Evidence, 400),
 			Precond: "derivada do achado #" + fmt.Sprint(f.ID), Hyp: f.Hyp,
-		})
-		existing = m.Store.CapabilitiesFor(task)
+		}
+		m.Store.SaveCapability(novaCap)
+		existing = append(existing, novaCap)
+		novas = append(novas, novaCap)
 	}
+	return novas
 }
 
 func textLooseEq(a, b string) bool {
@@ -1865,9 +1969,9 @@ var tecnicaSinonimos = map[string]string{
 	"command-injection": "rce", "commandinjection": "rce", "cmdi": "rce", "code-execution": "rce",
 	"codeexec": "rce", "execucao-remota": "rce", "command-exec": "rce",
 	"template-injection": "ssti", "templateinjection": "ssti",
-	"xml-external-entity": "xxe",
+	"xml-external-entity":         "xxe",
 	"server-side-request-forgery": "ssrf",
-	"cross-site-scripting": "xss", "crosssitescripting": "xss",
+	"cross-site-scripting":        "xss", "crosssitescripting": "xss",
 	"file-upload": "upload", "fileupload": "upload", "arbitrary-file-upload": "upload",
 	"deserialization": "deserializacao", "desserializacao": "deserializacao", "unserialize": "deserializacao",
 	"idor": "controle-de-acesso", "bola": "controle-de-acesso", "broken-access": "controle-de-acesso",
@@ -1948,50 +2052,24 @@ func (m *Mission) setHidTech(hid, tc string) {
 	m.hidTech[hid] = tc
 }
 
-func (m *Mission) maxFindingID() int64 {
-	if m.Store == nil {
-		return 0
-	}
-	var mx int64
-	for _, f := range m.Store.FindingsFor(m.Store.CurrentTask()) {
-		if f.ID > mx {
-			mx = f.ID
-		}
-	}
-	return mx
-}
-
-func (m *Mission) maxCapID() int64 {
-	if m.Store == nil {
-		return 0
-	}
-	var mx int64
-	for _, c := range m.Store.CapabilitiesFor(m.Store.CurrentTask()) {
-		if c.ID > mx {
-			mx = c.ID
-		}
-	}
-	return mx
-}
-
 // producedTechSince devolve as técnicas que PRODUZIRAM algo qualitativamente novo na
 // rodada — um ACHADO ou uma CAPACIDADE novos (id acima da marca d'água do início da
 // rodada) cujo campo Hyp pertence a um Step daquela técnica. Usa findings/caps (não
 // fatos soltos) de propósito: fato é escrito a cada observação e inflaria a isenção.
 func (m *Mission) producedTechSince(findBase, capBase int64) map[string]bool {
+	return m.producedTechSinceFrom(m.snapshot(), findBase, capBase)
+}
+
+func (m *Mission) producedTechSinceFrom(s *missionSnapshot, findBase, capBase int64) map[string]bool {
 	out := map[string]bool{}
-	if m.Store == nil {
-		return out
-	}
-	task := m.Store.CurrentTask()
-	for _, f := range m.Store.FindingsFor(task) {
+	for _, f := range s.finds {
 		if f.ID > findBase && f.Hyp != "" {
 			if tc, ok := m.hidTech[f.Hyp]; ok {
 				out[tc] = true
 			}
 		}
 	}
-	for _, c := range m.Store.CapabilitiesFor(task) {
+	for _, c := range s.caps {
 		if c.ID > capBase && c.Hyp != "" {
 			if tc, ok := m.hidTech[c.Hyp]; ok {
 				out[tc] = true
@@ -2149,20 +2227,20 @@ const maxFactsInPrompt = 90
 
 // knowledgeScore pondera o conhecimento acumulado na missão: achados e
 // capacidades pesam mais que fatos crus (são conclusões, não observações soltas).
-func (m *Mission) knowledgeScore() int {
-	if m.Store == nil {
-		return 0
-	}
-	task := m.Store.CurrentTask()
-	return len(m.Store.FactsFor(task)) + 3*len(m.Store.FindingsFor(task)) + 2*len(m.Store.CapabilitiesFor(task))
+func (m *Mission) knowledgeScore() int { return knowledgeScoreFrom(m.snapshot()) }
+
+func knowledgeScoreFrom(s *missionSnapshot) int {
+	return len(s.facts) + 3*len(s.finds) + 2*len(s.caps)
 }
 
 // missionMaturity: 0 nascente (como hoje), 1 crescendo, 2 madura.
-func (m *Mission) missionMaturity() int {
-	switch s := m.knowledgeScore(); {
-	case s >= maturMatureScore:
+func (m *Mission) missionMaturity() int { return missionMaturityFrom(m.snapshot()) }
+
+func missionMaturityFrom(s *missionSnapshot) int {
+	switch sc := knowledgeScoreFrom(s); {
+	case sc >= maturMatureScore:
 		return 2
-	case s >= maturGrowingScore:
+	case sc >= maturGrowingScore:
 		return 1
 	default:
 		return 0

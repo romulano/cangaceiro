@@ -69,3 +69,53 @@ func TestKnowledgeAprende(t *testing.T) {
 		t.Fatalf("item antigo não pode ensinar a burla: %s", out)
 	}
 }
+
+// TestSemAlegacaoSemLastro: o escrivão não pode fixar no card um CVE/versão de produto
+// ausente do texto-fonte do candidato (principal via de alucinação factual). Identificadores
+// presentes na fonte e versões de PROTOCOLO (HTTP/TLS) são preservados.
+func TestSemAlegacaoSemLastro(t *testing.T) {
+	has := func(xs []string, v string) bool {
+		for _, x := range xs {
+			if strings.EqualFold(strings.TrimSpace(x), v) {
+				return true
+			}
+		}
+		return false
+	}
+	l := licao{
+		Title:     "Bypass via CVE-2021-44228 e CVE-2099-11111",
+		Technique: "afeta a versão 9.2.1; usa HTTP/1.1; a 2.0 também",
+		Why:       "o parser falha",
+		Tags:      []string{"log4j", "CVE-2099-11111", "9.2.1"},
+	}
+	// A fonte cita só CVE-2021-44228 (e a versão de protocolo 1.1): NÃO cita
+	// CVE-2099-11111 nem a versão de produto 9.2.1.
+	fonte := "resposta do servidor cita CVE-2021-44228 em HTTP/1.1"
+
+	out, removidos := semAlegacaoSemLastro(l, fonte)
+
+	if !has(removidos, "CVE-2099-11111") || !has(removidos, "9.2.1") {
+		t.Fatalf("devia remover o CVE e a versão sem lastro; removidos = %v", removidos)
+	}
+	if has(removidos, "CVE-2021-44228") || has(removidos, "1.1") || has(removidos, "2.0") {
+		t.Fatalf("não podia remover o que tem lastro nem versão de protocolo; removidos = %v", removidos)
+	}
+	if strings.Contains(out.Title, "CVE-2099-11111") || !strings.Contains(out.Title, "CVE-2021-44228") {
+		t.Fatalf("título: %q", out.Title)
+	}
+	if strings.Contains(out.Technique, "9.2.1") {
+		t.Fatalf("versão de produto sem lastro ficou na técnica: %q", out.Technique)
+	}
+	if !strings.Contains(out.Technique, "1.1") || !strings.Contains(out.Technique, "2.0") {
+		t.Fatalf("versão de protocolo foi removida indevidamente: %q", out.Technique)
+	}
+	if has(out.Tags, "CVE-2099-11111") || has(out.Tags, "9.2.1") || !has(out.Tags, "log4j") {
+		t.Fatalf("tags: %v", out.Tags)
+	}
+
+	// Sem alegação factual nova: card inalterado e lista de remoções vazia.
+	limpo := licao{Title: "Bypass", Technique: "usa HTTP/1.1"}
+	if out2, rem2 := semAlegacaoSemLastro(limpo, "qualquer fonte"); rem2 != nil || out2.Title != "Bypass" {
+		t.Fatalf("nada deveria mudar; rem=%v title=%q", rem2, out2.Title)
+	}
+}

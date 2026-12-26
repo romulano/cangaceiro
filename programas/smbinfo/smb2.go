@@ -129,7 +129,7 @@ func (s *smbConn) negotiate(ctx context.Context) error {
 		return fmt.Errorf("NEGOTIATE resposta curta")
 	}
 	nb := resp[64:]
-	if len(nb) >= 4 {
+	if len(nb) >= 6 {
 		secMode := binary.LittleEndian.Uint16(nb[2:])
 		s.signing = secMode&0x02 != 0
 		s.dialect = binary.LittleEndian.Uint16(nb[4:])

@@ -181,8 +181,15 @@ func main() {
 		morre("-mode desconhecido: %q (use ids, fields ou extract)", cfg.modo)
 	}
 
-	o.evento(map[string]any{"kind": "end", "tool": "nosqlienum",
-		"requests": o.contador(), "elapsed": time.Since(o.inicio).String()})
+	dur := time.Since(o.inicio)
+	respondidas := o.respostasCount()
+	fim := map[string]any{"kind": "end", "tool": "nosqlienum",
+		"ok": respondidas > 0, "count": o.achadosCount(), "dur_ms": dur.Milliseconds(),
+		"requests": o.contador(), "elapsed": dur.String()}
+	if respondidas == 0 {
+		fim["err"] = "nenhuma requisição obteve resposta"
+	}
+	o.evento(fim)
 	fmt.Fprintf(os.Stderr, "\n[*] %d requisições em %s\n", o.contador(), time.Since(o.inicio).Truncate(time.Millisecond))
 }
 
@@ -191,9 +198,11 @@ type oraculo struct {
 	cli    *http.Client
 	inicio time.Time
 
-	mu   sync.Mutex
-	reqs int
-	outM sync.Mutex
+	mu        sync.Mutex
+	reqs      int
+	respostas int
+	outM      sync.Mutex
+	nach      int
 }
 
 func novoOraculo(cfg *config) *oraculo {
@@ -221,6 +230,18 @@ func (o *oraculo) contador() int {
 	return o.reqs
 }
 
+func (o *oraculo) respostasCount() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.respostas
+}
+
+func (o *oraculo) achadosCount() int {
+	o.outM.Lock()
+	defer o.outM.Unlock()
+	return o.nach
+}
+
 func (o *oraculo) evento(m map[string]any) {
 	if !o.cfg.ndjson {
 		return
@@ -237,6 +258,7 @@ func (o *oraculo) evento(m map[string]any) {
 func (o *oraculo) achado(m map[string]any) {
 	o.outM.Lock()
 	defer o.outM.Unlock()
+	o.nach++
 	if o.cfg.ndjson {
 		b, _ := json.Marshal(m)
 		fmt.Println(string(b))
@@ -292,6 +314,9 @@ func (o *oraculo) pergunta(ctx context.Context, cond map[string]map[string]any) 
 	resp, err := o.cli.Do(req)
 	o.mu.Lock()
 	o.reqs++
+	if err == nil {
+		o.respostas++
+	}
 	o.mu.Unlock()
 	if err != nil {
 		return false

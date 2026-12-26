@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var browserSeq uint64
 
 type Browser struct {
 	Image        string
@@ -159,8 +162,9 @@ func (b *Browser) Run(ctx context.Context, raw json.RawMessage) (string, error) 
 	if browsersPath == "" {
 		browsersPath = "/ms-playwright"
 	}
+	name := fmt.Sprintf("cangaceiro-pw-%d-%d", os.Getpid(), atomic.AddUint64(&browserSeq, 1))
 	args := []string{
-		"run", "--rm", "--pull=never",
+		"run", "--rm", "--name", name, "--pull=never",
 		"--network", network,
 		"-v", b.WorkDir + ":/work",
 		"-w", "/work",
@@ -180,15 +184,37 @@ func (b *Browser) Run(ctx context.Context, raw json.RawMessage) (string, error) 
 
 	cmd := exec.CommandContext(cctx, docker, args...)
 	cmd.Dir = b.WorkDir
-	out, runErr := cmd.CombinedOutput()
-	text := string(out)
+	// No cancelamento/timeout, matar o cliente `docker run` deixaria o container
+	// órfão (o --rm é client-side). Mata o container pelo nome e depois o cliente.
+	cmd.Cancel = func() error {
+		kctx, kcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer kcancel()
+		_ = exec.CommandContext(kctx, docker, "kill", name).Run()
+		if cmd.Process != nil {
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	cmd.WaitDelay = 10 * time.Second
 
 	max := b.MaxOutput
 	if max <= 0 {
 		max = 64 * 1024
 	}
+	// Captura com teto de memória (ver cappedWriter em bash.go), em vez de
+	// CombinedOutput sem limite.
+	cw := &cappedWriter{limit: max}
+	cmd.Stdout = cw
+	cmd.Stderr = cw
+	runErr := cmd.Run()
+	text := string(cw.buf)
+	truncated := cw.dropped
 	if len(text) > max {
-		text = text[:max] + fmt.Sprintf("\n...[saída truncada em %d bytes]", max)
+		text = text[:max]
+		truncated = true
+	}
+	if truncated {
+		text += fmt.Sprintf("\n...[saída truncada em %d bytes]", max)
 	}
 
 	if cctx.Err() == context.DeadlineExceeded {

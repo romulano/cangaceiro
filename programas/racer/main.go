@@ -142,7 +142,8 @@ func main() {
 		}
 	}
 
-	emit("begin", evt{"alvo": reqs[0].Scheme + "://" + hostOriginal + reqs[0].Path,
+	emit("begin", evt{"v": 1, "argv": os.Args[1:], "start": time.Now().UTC().Format(time.RFC3339),
+		"alvo": reqs[0].Scheme + "://" + hostOriginal + reqs[0].Path,
 		"metodo": reqs[0].Method, "entradas": len(reqs), "n": o.n, "c": o.c,
 		"sync": o.modo, "rodadas": o.repete})
 
@@ -151,16 +152,16 @@ func main() {
 		if len(reqs) > 1 {
 			rot = fmt.Sprintf("alvo %s ", string(rune('A'+i)))
 		}
-		fmt.Printf("%s: %s\n", rot, r.resumo())
+		pr("%s: %s\n", rot, r.resumo())
 	}
 	if o.hostAlvo != "" {
-		fmt.Printf("destino: %s (Host: %s)\n", reqs[0].addr(), hostOriginal)
+		pr("destino: %s (Host: %s)\n", reqs[0].addr(), hostOriginal)
 	}
-	fmt.Printf("modo   : %s · %d requisições, %d por lote", o.modo, o.n, o.c)
+	pr("modo   : %s · %d requisições, %d por lote", o.modo, o.n, o.c)
 	if o.repete > 1 {
-		fmt.Printf(", %d rodadas", o.repete)
+		pr(", %d rodadas", o.repete)
 	}
-	fmt.Print("\n\n")
+	pr("\n\n")
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -175,11 +176,11 @@ func main() {
 		base.n, base.c, base.modo, base.repete = 1, 1, "gate", 1
 		b := rodarGate(reqs[:1], &base)
 		if len(b) == 1 {
-			fmt.Printf("baseline: %s\n", linhaRes(b[0], 1))
+			pr("baseline: %s\n", linhaRes(b[0], 1))
 			if p := previa(b[0].Corpo); p != "" {
-				fmt.Printf("          %s\n", p)
+				pr("          %s\n", p)
 			}
-			fmt.Println()
+			prn()
 			emit("baseline", evt{"status": b[0].Status, "len": b[0].Len})
 		}
 	}
@@ -195,7 +196,7 @@ func main() {
 		todos = append(todos, res...)
 		rodadas++
 		if o.repete > 1 {
-			fmt.Printf("rodada %d/%d: %s\n", k, o.repete, resumoRodada(res))
+			pr("rodada %d/%d: %s\n", k, o.repete, resumoRodada(res))
 		}
 		if k < o.repete && !interrompido.Load() {
 			time.Sleep(o.pausa)
@@ -203,15 +204,15 @@ func main() {
 	}
 	dur := time.Since(inicio)
 	if o.repete > 1 {
-		fmt.Println()
+		prn()
 	}
 
 	relatorio(todos, o, reqs, dur, rodadas)
 	if o.saida != "" {
 		gravar(todos, o)
 	}
-	emit("end", evt{"n": len(todos), "rodadas": rodadas, "dur_ms": dur.Milliseconds(),
-		"eventos": jsonCount()})
+	emit("end", evt{"ok": !interrompido.Load(), "count": jsonCount(),
+		"n": len(todos), "rodadas": rodadas, "dur_ms": dur.Milliseconds()})
 	if jsonW != nil {
 		jsonW.Flush()
 	}
@@ -328,14 +329,14 @@ func resumoRodada(res []resultado) string {
 
 func relatorio(res []resultado, o *opcoes, reqs []*Req, dur time.Duration, rodadas int) {
 	if len(res) == 0 {
-		fmt.Println("nenhuma requisição chegou a ser enviada.")
+		prn("nenhuma requisição chegou a ser enviada.")
 		return
 	}
 	if o.verbose {
 		for _, x := range res {
-			fmt.Printf("  %s\n", linhaRes(x, len(reqs)))
+			pr("  %s\n", linhaRes(x, len(reqs)))
 		}
-		fmt.Println()
+		prn()
 	}
 	for _, x := range res {
 		emit("resposta", evt{"n": x.N, "rodada": x.Rodada, "fonte": x.Fonte,
@@ -344,7 +345,7 @@ func relatorio(res []resultado, o *opcoes, reqs []*Req, dur time.Duration, rodad
 	}
 
 	ordem, _ := agrupar(res)
-	fmt.Println("respostas")
+	prn("respostas")
 	for _, g := range ordem {
 		tag := ""
 		if len(reqs) > 1 {
@@ -354,9 +355,9 @@ func relatorio(res []resultado, o *opcoes, reqs []*Req, dur time.Duration, rodad
 		if g.erro != "" {
 			rot = tag + "erro: " + g.erro
 		}
-		fmt.Printf("  %-40s ×%-4d  #%s\n", rot, g.n, listaIdx(g.idx, g.n))
+		pr("  %-40s ×%-4d  #%s\n", rot, g.n, listaIdx(g.idx, g.n))
 		if p := previa(g.corpo); p != "" {
-			fmt.Printf("  %s\n", p)
+			pr("  %s\n", p)
 		}
 		emit("grupo", evt{"fonte": g.fonte, "status": g.status, "len": g.tam, "n": g.n})
 	}
@@ -395,21 +396,22 @@ func relatorio(res []resultado, o *opcoes, reqs []*Req, dur time.Duration, rodad
 		}
 		if len(rmin) == 1 {
 			for k, lo := range rmin {
-				fmt.Printf("\njanela : primeira resposta em %.1f ms, última em %.1f ms (dispersão %.1f ms)\n",
+				pr("\njanela : primeira resposta em %.1f ms, última em %.1f ms (dispersão %.1f ms)\n",
 					ms(lo), ms(rmax[k]), ms(dmax))
 			}
 		} else {
-			fmt.Printf("\njanela : dispersão dentro da rodada entre %.1f e %.1f ms\n", ms(dmin), ms(dmax))
+			pr("\njanela : dispersão dentro da rodada entre %.1f e %.1f ms\n", ms(dmin), ms(dmax))
 		}
 	}
-	fmt.Printf("tempo  : %.2f s em %d rodada(s)\n", dur.Seconds(), rodadas)
+	pr("tempo  : %.2f s em %d rodada(s)\n", dur.Seconds(), rodadas)
 
 	if antes > 0 {
-		fmt.Printf("\nSINCRONIA FALHOU: %d de %d respostas chegaram ANTES do disparo — o servidor\n"+
+		pr("\nSINCRONIA FALHOU: %d de %d respostas chegaram ANTES do disparo — o servidor\n"+
 			"         não esperou o quadro retido (típico de requisição sem corpo em Go/Node).\n"+
 			"         A corrida NÃO aconteceu. Tente -pad (1 byte de corpo para reter) ou\n"+
 			"         -sync lastbyte, onde o que fica retido é o fim do cabeçalho.\n", antes, len(res))
-		emit("achado", evt{"tipo": "sincronia_falhou", "antes": antes, "n": len(res), "sev": "info"})
+		emit("finding", evt{"ftype": "sincronia-falhou", "sev": "info",
+			"title": "sincronia da corrida falhou", "antes": antes, "n": len(res)})
 	}
 
 	melhor, ondeMelhor, total := 0, 0, 0
@@ -432,35 +434,37 @@ func relatorio(res []resultado, o *opcoes, reqs []*Req, dur time.Duration, rodad
 		}
 	}
 	porRodadaN := o.n
-	fmt.Println()
+	prn()
 	switch {
 	case melhor > 1 && mutante:
-		fmt.Printf("SINAL  : %d de %d requisições foram aceitas na mesma rodada. Se o efeito\n"+
+		pr("SINAL  : %d de %d requisições foram aceitas na mesma rodada. Se o efeito\n"+
 			"         devia acontecer UMA vez, confirme no estado — saldo, contador,\n"+
 			"         e-mail, registro no banco — e não no código de status.\n",
 			melhor, porRodadaN)
 		if rodadas > 1 {
-			fmt.Printf("         (melhor rodada: %d; %d aceitas somando as %d rodadas)\n",
+			pr("         (melhor rodada: %d; %d aceitas somando as %d rodadas)\n",
 				ondeMelhor, total, rodadas)
 		}
-		emit("achado", evt{"tipo": "possivel_toctou", "aceitas": melhor, "n": porRodadaN,
-			"rodada": ondeMelhor, "sev": "info", "nota": "confirmar no efeito, não no status"})
+		emit("finding", evt{"ftype": "toctou-possivel", "sev": "info",
+			"title": "possível TOCTOU: múltiplas requisições aceitas na mesma rodada",
+			"aceitas": melhor, "n": porRodadaN, "rodada": ondeMelhor,
+			"nota": "confirmar no efeito, não no status"})
 	case melhor == 1 && mutante:
-		fmt.Printf("sem sinal: 1 aceita por rodada — o endpoint parece serializar essa operação.\n")
+		pr("sem sinal: 1 aceita por rodada — o endpoint parece serializar essa operação.\n")
 		if rodadas == 1 {
-			fmt.Println("         Janela estreita costuma exigir insistência: -repeat 10 (e -sync spa).")
+			prn("         Janela estreita costuma exigir insistência: -repeat 10 (e -sync spa).")
 		}
 	case total == 0:
-		fmt.Println("sem sinal: nenhuma requisição foi aceita — revise token, corpo e caminho\n" +
+		prn("sem sinal: nenhuma requisição foi aceita — revise token, corpo e caminho\n" +
 			"         (rode com -baseline para ver a resposta normal).")
 	default:
-		fmt.Printf("%d requisições aceitas.\n", total)
+		pr("%d requisições aceitas.\n", total)
 	}
 	if erros > 0 {
-		fmt.Printf("%d requisições falharam antes de responder.\n", erros)
+		pr("%d requisições falharam antes de responder.\n", erros)
 	}
 	if interrompido.Load() {
-		fmt.Println("execução interrompida pelo usuário.")
+		prn("execução interrompida pelo usuário.")
 	}
 }
 
@@ -535,7 +539,7 @@ func gravar(res []resultado, o *opcoes) {
 			return
 		}
 	}
-	fmt.Printf("respostas em %s/\n", o.saida)
+	pr("respostas em %s/\n", o.saida)
 }
 
 func subst(s string, n int) string {
@@ -568,6 +572,20 @@ func aleatorio(nbytes int) string {
 }
 
 func base64Padrao(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func pr(format string, a ...any) {
+	if jsonOut {
+		return
+	}
+	fmt.Printf(format, a...)
+}
+
+func prn(a ...any) {
+	if jsonOut {
+		return
+	}
+	fmt.Println(a...)
+}
 
 func aviso(m string) {
 	fmt.Fprintf(os.Stderr, "aviso: %s\n", m)

@@ -53,6 +53,8 @@ func humano(f string, a ...any) {
 	if usaJSON {
 		return
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	fmt.Fprintf(saida, f, a...)
 	saida.Flush()
 }

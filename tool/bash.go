@@ -66,8 +66,14 @@ func (b *Bash) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	max := b.MaxOutput
+	if max <= 0 {
+		max = 64 * 1024
+	}
+
 	var out []byte
 	var runErr error
+	truncated := false
 	if b.Sandbox != nil {
 		out, runErr = b.Sandbox.Run(cctx, a.Command)
 	} else {
@@ -82,16 +88,24 @@ func (b *Bash) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 			return nil
 		}
 		cmd.WaitDelay = 5 * time.Second
-		out, runErr = cmd.CombinedOutput()
+		// Captura com teto de memória: CombinedOutput bufferizava TODA a saída na
+		// memória antes de a truncagem de exibição rodar — um comando tagarela
+		// podia estourar a memória (OOM). O mesmo *cappedWriter em Stdout e Stderr
+		// faz o os/exec compartilhar um único pipe (sem corrida).
+		cw := &cappedWriter{limit: max}
+		cmd.Stdout = cw
+		cmd.Stderr = cw
+		runErr = cmd.Run()
+		out = cw.buf
+		truncated = cw.dropped
 	}
 	text := string(out)
-
-	max := b.MaxOutput
-	if max <= 0 {
-		max = 64 * 1024
-	}
 	if len(text) > max {
-		text = text[:max] + fmt.Sprintf("\n...[saída truncada em %d bytes]", max)
+		text = text[:max]
+		truncated = true
+	}
+	if truncated {
+		text += fmt.Sprintf("\n...[saída truncada em %d bytes]", max)
 	}
 
 	if cctx.Err() == context.DeadlineExceeded {
@@ -107,4 +121,30 @@ func (b *Bash) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 		text = "(sem saída; exit 0)"
 	}
 	return text, nil
+}
+
+// cappedWriter acumula no máximo `limit` bytes e descarta o excedente sem erro
+// (devolve len(p)), para não quebrar o processo filho com SIGPIPE. Usado como
+// Stdout/Stderr de um exec.Cmd no lugar de CombinedOutput, limita o pico de
+// memória à exibição. Quando o mesmo ponteiro é atribuído a Stdout e Stderr, o
+// os/exec compartilha um único descritor e serializa os Write — sem corrida.
+type cappedWriter struct {
+	buf     []byte
+	limit   int
+	dropped bool
+}
+
+func (c *cappedWriter) Write(p []byte) (int, error) {
+	avail := c.limit - len(c.buf)
+	if avail <= 0 {
+		c.dropped = true
+		return len(p), nil
+	}
+	if len(p) <= avail {
+		c.buf = append(c.buf, p...)
+		return len(p), nil
+	}
+	c.buf = append(c.buf, p[:avail]...)
+	c.dropped = true
+	return len(p), nil
 }

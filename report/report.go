@@ -129,14 +129,14 @@ func Markdown(findings []store.Finding, facts []store.Fact, assets []store.Asset
 		w("_Sem achados confirmados._\n\n")
 	}
 	for i, f := range findings {
-		w("### F-%02d · [%s] %s\n\n", i+1, strings.ToUpper(normSev(f.Severity)), f.Title)
+		w("### F-%02d · [%s] %s\n\n", i+1, strings.ToUpper(normSev(f.Severity)), mdText(f.Title))
 		if f.Target != "" {
-			w("- Alvo: `%s`\n", f.Target)
+			w("- Alvo: %s\n", mdCode(f.Target))
 		}
 		w("- Severidade: %s\n\n", sevLabelPT[normSev(f.Severity)])
-		w("%s\n\n", orText(f.Detail, "(sem descrição)"))
+		w("%s\n\n", mdText(orText(f.Detail, "(sem descrição)")))
 		if f.Evidence != "" {
-			w("**Evidência:**\n\n```\n%s\n```\n\n", f.Evidence)
+			w("**Evidência:**\n\n%s\n\n", mdFence(f.Evidence))
 		}
 	}
 
@@ -145,12 +145,12 @@ func Markdown(findings []store.Finding, facts []store.Fact, assets []store.Asset
 		w("_Nenhum ativo registrado._\n\n")
 	}
 	for _, a := range assets {
-		w("- [%s] `%s`", a.Type, a.Value)
+		w("- [%s] %s", mdText(a.Type), mdCode(a.Value))
 		if a.Parent != "" {
-			w(" (← `%s`)", a.Parent)
+			w(" (← %s)", mdCode(a.Parent))
 		}
 		if len(a.Meta) > 0 {
-			w(" %s", metaString(a.Meta))
+			w(" %s", mdText(metaString(a.Meta)))
 		}
 		w("\n")
 	}
@@ -372,7 +372,63 @@ func mdCell(s string) string {
 	if s == "" {
 		return "—"
 	}
+	s = mdText(s)
 	return strings.ReplaceAll(s, "|", "\\|")
+}
+
+// mdText neutraliza HTML cru num campo de texto do laudo (título/detalhe): sem
+// isso, um valor controlado pelo atacante (ex.: título de achado "<img
+// onerror=…>") viraria HTML ativo caso o Markdown seja renderizado por um
+// conversor permissivo. Não quebra a formatação Markdown normal (listas,
+// negrito, #) — só anula tags.
+func mdText(s string) string {
+	s = strings.ReplaceAll(s, "&", "&amp;")
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return s
+}
+
+// mdCode devolve um code span inline cuja cerca de crases é maior que a maior
+// sequência de crases no conteúdo (CommonMark), para que uma crase no valor não
+// rompa o span. Conteúdo dentro de code span é literal, então não há risco de
+// HTML aqui — só o enquadramento precisa ser seguro.
+func mdCode(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "`—`"
+	}
+	ticks := strings.Repeat("`", longestBacktickRun(s)+1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		return ticks + " " + s + " " + ticks
+	}
+	return ticks + s + ticks
+}
+
+// mdFence devolve um bloco de código cercado cuja cerca é maior que qualquer
+// sequência de crases no conteúdo — assim um ``` dentro da evidência não fecha
+// o bloco cedo, deixando o resto do documento renderizar como Markdown/HTML.
+func mdFence(s string) string {
+	n := longestBacktickRun(s) + 1
+	if n < 3 {
+		n = 3
+	}
+	fence := strings.Repeat("`", n)
+	return fence + "\n" + s + "\n" + fence
+}
+
+func longestBacktickRun(s string) int {
+	run, max := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			if run > max {
+				max = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	return max
 }
 
 func orNone(s string) string {

@@ -1040,6 +1040,15 @@ func TestPackRecusaConteudoTrocado(t *testing.T) {
 	}
 }
 
+func TestIdxTruncadoNoTrailerNaoDaPanic(t *testing.T) {
+	ents := []entPack{{tipo: "blob", conteudo: []byte("conteúdo A"), forma: 3}}
+	_, idxB, _ := montarPack(ents)
+	cortado := idxB[:len(idxB)-20]
+	if _, err := parseIdx(cortado); err == nil {
+		t.Fatal("parseIdx aceitou um .idx truncado em vez de recusar")
+	}
+}
+
 func TestDumpSoComPack(t *testing.T) {
 	cen := montarCenario()
 	r := cen.repo

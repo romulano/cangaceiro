@@ -225,19 +225,24 @@ func (ps *ProfileStore) Update(id string, p LLMProfile) (LLMProfile, bool) {
 func (ps *ProfileStore) SetActive(id string) bool {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	// Confere a existência ANTES de mutar: um id inexistente não pode zerar o
+	// perfil ativo atual (a varredura antiga desativava todos e só então via que
+	// não havia a quem ativar, deixando o store sem perfil ativo).
 	found := false
 	for _, q := range ps.items {
 		if q.ID == id {
-			q.Active = true
 			found = true
-		} else {
-			q.Active = false
+			break
 		}
 	}
-	if found {
-		ps.save()
+	if !found {
+		return false
 	}
-	return found
+	for _, q := range ps.items {
+		q.Active = q.ID == id
+	}
+	ps.save()
+	return true
 }
 
 func (ps *ProfileStore) Delete(id string) bool {

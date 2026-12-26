@@ -299,6 +299,7 @@ func main() {
 	lines := make(chan string, 4096)
 	found := make(chan string, 1)
 	done := make(chan struct{})
+	var doneOnce sync.Once
 	var tried int64
 	var wg sync.WaitGroup
 
@@ -325,7 +326,7 @@ func main() {
 					case found <- pw:
 					default:
 					}
-					close(done)
+					doneOnce.Do(func() { close(done) })
 					return
 				}
 			}

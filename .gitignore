@@ -34,7 +34,7 @@ avaliacao/
 
 # wordlists de terceiros, logs e material de engajamentos específicos
 programas/seclists/
-server.log
+server.log*
 solve-back/
 loot/
 briefings/
@@ -48,6 +48,7 @@ ambientes/*.devcache/
 
 # cache de build de desenvolvimento (docker go)
 .devcache/
+.gomodcache/
 
 # dumps da Gaiola: versiona só as PARTES (*.sql.partNN); o .sql inteiro é
 # reconstruído por concatenação e fica só no disco. Exports pontuais (json/jsonl)

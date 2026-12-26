@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -237,6 +238,18 @@ func (a *Agent) runToolCall(ctx context.Context, tc llm.ToolCall) string {
 	}
 
 	if err != nil {
+		// Recusa informativa da forja (nada foi forjado: já existe equivalente
+		// ou mesmo nome). Entrega a mensagem ao worker — ela traz o comando
+		// pronto para usar o que já existe — SEM marcar erro de execução e SEM
+		// criar obrigação de "usar o programa forjado" (o switch acima já não a
+		// cria, pois err != nil). Evita a obrigação fantasma que prendia o
+		// worker a um programa inexistente.
+		var ign *tool.ForjaIgnorada
+		if errors.As(err, &ign) {
+			a.notef("  ⟡ %s\n", truncate(collapse(ign.Msg), 300))
+			a.detail(name, preview, ign.Msg, true)
+			return ign.Msg
+		}
 		a.notef("  ✗ erro: %v\n", err)
 		a.detail(name, preview, "erro: "+err.Error(), false)
 		return "erro ao executar a ferramenta: " + err.Error()

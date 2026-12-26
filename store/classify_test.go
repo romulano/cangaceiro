@@ -102,3 +102,49 @@ func TestBuildClassMap(t *testing.T) {
 		t.Errorf("mapa não instrui a busca por domínio:\n%s", m)
 	}
 }
+
+// TestClassifyFronteiraDePalavra cobre o bug "sql" casava "mysql"/"mssql" (tornando o
+// domínio rede-infra inalcançável por essas tags) e a taxonomia de classes web modernas.
+func TestClassifyFronteiraDePalavra(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// "sql" ainda casa injeção por prefixo/fronteira à esquerda…
+		{"sqli", "injecao"},
+		{"sql injection", "injecao"},
+		// …mas NÃO engole mysql/mssql, que agora caem em rede-infra (seu domínio)
+		{"mysql", "rede-infra"},
+		{"mssql", "rede-infra"},
+		{"postgres", "rede-infra"},
+		// classes web modernas (melhoria de taxonomia)
+		{"http request smuggling", "injecao"},
+		{"desync attack", "injecao"},
+		{"prototype pollution", "injecao"},
+		{"dependency confusion", "config-exposicao"},
+		{"web cache deception", "config-exposicao"},
+	}
+	for _, c := range cases {
+		if got := Classify("", []string{c.in}, ""); got != c.want {
+			t.Errorf("Classify(tag=%q) = %q, quer %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestNormalizeDomain(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"injecao", "injecao"},         // já é slug canônico
+		{"INJECAO", "injecao"},         // caixa alta
+		{"  injecao  ", "injecao"},     // espaços
+		{"sqli", "injecao"},            // sinônimo de categoria
+		{"sql-injection", "injecao"},   // idem
+		{"ssti", "injecao"},            // idem
+		{"ad-cs", "active-directory"},  // prefixo ad-
+		{"mysql", "rede-infra"},        // via classificação por palavra-chave
+		{"mssql", "rede-infra"},        // idem
+		{"", ""},                       // vazio → buscar sem filtro
+		{"dominio-que-nao-existe", ""}, // desconhecido → buscar sem filtro
+	}
+	for _, c := range cases {
+		if got := NormalizeDomain(c.in); got != c.want {
+			t.Errorf("NormalizeDomain(%q) = %q, quer %q", c.in, got, c.want)
+		}
+	}
+}

@@ -19,8 +19,11 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // Config descreve o backend de container. WorkDir e ProgsDir são caminhos do
@@ -76,7 +79,17 @@ func (r *Runner) Network() string { return r.cfg.Network }
 // Args monta o argv do docker para rodar `shellCmd` via bash -c no container.
 // Exposto para teste e para quem precise inspecionar a invocação.
 func (r *Runner) Args(shellCmd string) []string {
+	return r.argsNamed("", shellCmd)
+}
+
+// argsNamed é o Args com um --name opcional (vazio = omite, preservando o Args
+// público puro usado em testes). Run usa um nome para poder matar o container no
+// cancelamento.
+func (r *Runner) argsNamed(name, shellCmd string) []string {
 	args := []string{"run", "--rm", "-i"}
+	if name != "" {
+		args = append(args, "--name", name)
+	}
 	if r.cfg.Network != "" {
 		args = append(args, "--network", r.cfg.Network)
 	}
@@ -106,11 +119,55 @@ func (r *Runner) Args(shellCmd string) []string {
 	return args
 }
 
+var sbxSeq uint64
+
+// sandboxOutputCap limita quanto da saída do container seguramos na memória do
+// HOST. CombinedOutput não tinha teto: um comando que despeja GBs no stdout
+// estourava a memória do host (o --memory limita o container, não a captura do
+// host). 64 MiB é muito além de qualquer saída real (o chamador exibe só ~64 KiB).
+const sandboxOutputCap = 64 << 20
+
 // Run roda o comando de shell no container e devolve a saída combinada. O erro
 // é o erro de execução do processo docker (ou do comando, via exit code).
 func (r *Runner) Run(ctx context.Context, shellCmd string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, r.dockerBin, r.Args(shellCmd)...)
-	return cmd.CombinedOutput()
+	name := fmt.Sprintf("cangaceiro-sbx-%d-%d", os.Getpid(), atomic.AddUint64(&sbxSeq, 1))
+	cmd := exec.CommandContext(ctx, r.dockerBin, r.argsNamed(name, shellCmd)...)
+	// No cancelamento/timeout, matar o cliente `docker run` NÃO para o container
+	// (o --rm é client-side; o container ficaria órfão rodando). Mata o container
+	// pelo nome — o --rm então o remove — e só depois mata o cliente.
+	cmd.Cancel = func() error {
+		kctx, kcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer kcancel()
+		_ = exec.CommandContext(kctx, r.dockerBin, "kill", name).Run()
+		if cmd.Process != nil {
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	cmd.WaitDelay = 10 * time.Second
+	cw := &capBuf{limit: sandboxOutputCap}
+	cmd.Stdout = cw
+	cmd.Stderr = cw
+	err := cmd.Run()
+	return cw.buf, err
+}
+
+// capBuf acumula no máximo limit bytes e descarta o resto sem erro (ver
+// cappedWriter em tool/bash.go). Mesmo ponteiro em Stdout e Stderr → o os/exec
+// compartilha um pipe e serializa os Write.
+type capBuf struct {
+	buf   []byte
+	limit int
+}
+
+func (c *capBuf) Write(p []byte) (int, error) {
+	if avail := c.limit - len(c.buf); avail > 0 {
+		if len(p) < avail {
+			avail = len(p)
+		}
+		c.buf = append(c.buf, p[:avail]...)
+	}
+	return len(p), nil
 }
 
 // ProgramBinInContainer traduz o binário do arsenal para o caminho montado.

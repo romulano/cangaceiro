@@ -267,7 +267,7 @@ func rodarLoteSPA(reqs []*Req, o *opcoes, ini, fim int, res []resultado) error {
 	fluxo.mu.Lock()
 	jan := fluxo.inicial
 	fluxo.mu.Unlock()
-	if o.verbose {
+	if o.verbose && !jsonOut {
 		fmt.Printf("h2     : quadro máx %d · streams máx %d · janela %d\n", mf, ms, jan)
 	}
 	emit("h2", evt{"max_frame": mf, "max_streams": ms, "janela_inicial": jan})

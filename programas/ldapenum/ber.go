@@ -100,7 +100,7 @@ func parseBER(b []byte, off int) (berNode, int, error) {
 	off++
 	if l&0x80 != 0 {
 		nb := l & 0x7f
-		if nb == 0 || off+nb > len(b) {
+		if nb == 0 || nb > 4 || off+nb > len(b) {
 			return berNode{}, 0, errors.New("BER: comprimento inválido")
 		}
 		l = 0
@@ -109,7 +109,7 @@ func parseBER(b []byte, off int) (berNode, int, error) {
 			off++
 		}
 	}
-	if off+l > len(b) {
+	if l < 0 || off+l > len(b) {
 		return berNode{}, 0, fmt.Errorf("BER: conteúdo além do buffer (%d)", l)
 	}
 	n.content = b[off : off+l]

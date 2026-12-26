@@ -157,7 +157,7 @@ func (o *options) validar() {
 func main() {
 	o := parseArgs(os.Args[1:])
 	jsonOut = o.json
-	emitBegin(os.Args[1:])
+	emitBegin(sanitizeArgv(os.Args[1:]))
 	o.validar()
 
 	addr := net.JoinHostPort(o.host, strconv.Itoa(o.port))
@@ -282,6 +282,20 @@ func segredoDoEvento(o *options) string {
 		return o.keyFile
 	}
 	return o.senha
+}
+
+// sanitizeArgv mascara o valor que segue -pw/-senha/-password: a senha NAO vai no argv
+// do evento begin, como promete a ajuda.
+func sanitizeArgv(argv []string) []string {
+	out := make([]string, len(argv))
+	copy(out, argv)
+	for i := 0; i+1 < len(out); i++ {
+		switch out[i] {
+		case "-pw", "-senha", "-password":
+			out[i+1] = "***"
+		}
+	}
+	return out
 }
 
 func emitFlag(flag, onde string) {

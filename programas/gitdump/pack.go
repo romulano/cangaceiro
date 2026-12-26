@@ -257,6 +257,9 @@ func parseIdx(b []byte) (*idxV2, error) {
 		brutos[i] = binary.BigEndian.Uint32(b[p+i*4 : p+i*4+4])
 	}
 	p += n * 4
+	if len(b) < 40 || p > len(b)-40 {
+		return nil, fmt.Errorf("tabela de offsets grandes truncada no .idx")
+	}
 	grandes := b[p : len(b)-40]
 	ix.offsets = make([]int64, n)
 	for i := 0; i < n; i++ {

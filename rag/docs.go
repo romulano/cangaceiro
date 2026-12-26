@@ -115,6 +115,13 @@ func docConhecimento(k store.Knowledge) documento {
 		Metadados:  map[string]any{"severidade": k.Severity, "origem": k.Source, "dominio": k.Domain, "registro": registro(k)},
 		Subcolecao: subDe(k.Enabled),
 	}
+	// Proveniência do card aprendido (missão/achado de origem), quando houver.
+	if k.OriginTask != "" {
+		d.Metadados["origem_tarefa"] = k.OriginTask
+	}
+	if k.OriginFinding != 0 {
+		d.Metadados["origem_achado"] = k.OriginFinding
+	}
 	if u := strings.TrimSpace(k.SourceURL); u != "" {
 		d.FonteURL = &u
 	}

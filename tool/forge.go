@@ -23,10 +23,11 @@ type Forge struct {
 	// Broker: portão de política + auditoria para a compilação. nil = sem portão.
 	Broker *broker.Broker
 
-	mu       sync.Mutex
-	client   llm.Chatter // LLM primária da forja (perfil papel "forja", se houver)
-	fallback llm.Chatter // LLM padrão (a corrente): usada se a primária recusar/falhar
-	out      io.Writer
+	mu        sync.Mutex
+	client    llm.Chatter // LLM primária da forja (perfil papel "forja", se houver)
+	fallback  llm.Chatter // LLM padrão (a corrente): usada se a primária recusar/falhar
+	out       io.Writer
+	nameLocks sync.Map // name -> *sync.Mutex: serializa forjas do MESMO nome
 }
 
 // SetContext liga a forja à LLM primária e à de reserva. primary é a LLM
@@ -45,6 +46,16 @@ func (f *Forge) ctxVals() (llm.Chatter, llm.Chatter, io.Writer) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.client, f.fallback, f.out
+}
+
+// lockName serializa forjas do MESMO nome: a checagem de existência do diretório
+// e a limpeza (RemoveAll em falha) formam um TOCTOU — dois workers forjando o
+// mesmo nome ao mesmo tempo podiam, um, apagar o diretório que o outro usava.
+func (f *Forge) lockName(name string) func() {
+	v, _ := f.nameLocks.LoadOrStore(name, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (f *Forge) Name() string { return "forge_program" }
@@ -117,6 +128,16 @@ func (f *Forge) say(format string, a ...any) {
 	fmt.Fprintf(out, "\033[36m[forja]\033[0m %s\n", msg)
 }
 
+// ForjaIgnorada sinaliza que a forja NÃO criou nada: ou o pedido foi recusado
+// (já existe no arsenal uma ferramenta equivalente), ou um programa com esse
+// nome já existe. O worker DEVE ler a mensagem — ela traz o comando pronto para
+// usar o que já existe — mas NENHUMA obrigação de "usar o programa forjado"
+// (REGRA RÍGIDA) pode ser criada, pois nada foi forjado. É um resultado
+// informativo, não um erro de execução.
+type ForjaIgnorada struct{ Msg string }
+
+func (e *ForjaIgnorada) Error() string { return e.Msg }
+
 func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	var a struct {
 		Name    string `json:"name"`
@@ -130,6 +151,7 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	if !SafeToolName(a.Name) {
 		return "", fmt.Errorf("nome inválido: use um slug (minúsculas, dígitos, -, _)")
 	}
+	defer f.lockName(a.Name)()
 	if strings.TrimSpace(a.Purpose) == "" {
 		return "", fmt.Errorf("descreva o propósito (purpose)")
 	}
@@ -155,7 +177,7 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	}
 	if _, err := os.Stat(toolDir); err == nil {
 		if _, err := os.Stat(filepath.Join(toolDir, "main.go")); err == nil {
-			return fmt.Sprintf("o programa %q já existe no arsenal — use program_run name=%q (não refiz).", a.Name, a.Name), nil
+			return "", &ForjaIgnorada{Msg: fmt.Sprintf("o programa %q já existe no arsenal — NÃO refiz. Para usá-lo: rode `program_run name=%q args=\"-h\"` para ver as flags e então rode com os argumentos do teste.", a.Name, a.Name)}
 		}
 		return "", fmt.Errorf("já existe programas/%s/ (e não é um programa da forja) — escolha outro nome; a forja nunca reescreve um diretório existente", a.Name)
 	}
@@ -164,7 +186,7 @@ func (f *Forge) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	// (não compila nada) quando o veredito é negativo.
 	if ok, motivo := f.preValidaPedido(ctx, client, a.Name, a.Purpose, a.Details); !ok {
 		f.say("✗ %s", motivo)
-		return motivo, nil
+		return "", &ForjaIgnorada{Msg: motivo}
 	}
 	success, dirCreated := false, false
 	defer func() {
@@ -337,7 +359,7 @@ func (f *Forge) preValidaPedido(ctx context.Context, client llm.Chatter, name, p
 	}
 	motivo := strings.TrimSpace(v.Motivo)
 	if je := strings.TrimSpace(v.Existe); je != "" {
-		return false, fmt.Sprintf("não forjei %q: o arsenal já tem %q para isso — rode program_run name=%q. %s", name, je, je, motivo)
+		return false, fmt.Sprintf("não forjei %q: o arsenal JÁ TEM %q para isso — NÃO precisa forjar. Use o que já existe: rode `program_run name=%q args=\"-h\"` para ver as flags e então rode-o com os argumentos do teste. %s", name, je, je, motivo)
 	}
 	if motivo == "" {
 		motivo = "o pedido não se justifica como ferramenta reutilizável (um passo pontual resolve com http_request/bash)."

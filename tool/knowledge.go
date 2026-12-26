@@ -123,10 +123,18 @@ func (k *Knowledge) Run(ctx context.Context, raw json.RawMessage) (string, error
 		return k.add(ctx, licao{Title: a.Title, Category: a.Category, Tags: a.Tags, Trigger: a.Trigger,
 			Technique: a.Technique, Why: a.Why, Hypothesis: a.Hypothesis, Severity: a.Severity})
 	default:
-		hits := k.Store.Buscar(ctx, a.Query, a.Domain, limit, false)
+		// Normaliza o domínio informado pelo LLM para um slug do mapa (ex.: sqli→injecao,
+		// mysql→rede-infra). Não reconhecido vira "" (busca sem filtro) em vez de um filtro
+		// que casaria ZERO em silêncio.
+		raw := strings.TrimSpace(a.Domain)
+		dom := store.NormalizeDomain(a.Domain)
+		hits := k.Store.Buscar(ctx, a.Query, dom, limit, false)
 		if len(hits) == 0 {
-			if strings.TrimSpace(a.Domain) != "" {
-				return fmt.Sprintf("nenhum padrão casou com %q no domínio %q. Tente sem domain, ou outro domínio do mapa.", a.Query, a.Domain), nil
+			if raw != "" && dom == "" {
+				return fmt.Sprintf("nenhum padrão casou com %q (o domínio %q não é um slug do mapa; busquei SEM filtro de domínio). Tente outro domínio do mapa ou termos mais gerais.", a.Query, raw), nil
+			}
+			if dom != "" {
+				return fmt.Sprintf("nenhum padrão casou com %q no domínio %q. Tente sem domain, ou outro domínio do mapa.", a.Query, dom), nil
 			}
 			return fmt.Sprintf("nenhum padrão casou com %q. Tente termos mais gerais (ex.: 'auth', 'idor', 'ssrf', 'jwt', 'upload').", a.Query), nil
 		}

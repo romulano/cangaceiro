@@ -270,6 +270,70 @@ func TestFluxoContraAlvoVulneravel(t *testing.T) {
 	}
 }
 
+func TestTokenFracoNaoConfirma(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `<html>acesse http://localhost/ e exporte PATH=/opt/bin no seu shell</html>`)
+	}))
+	defer srv.Close()
+
+	p, _ := novoPedido(srv.URL+"/i.php?page=home", "", "", nil, "")
+	pontos, _ := p.Resolver([]string{"query:page"})
+	for _, pay := range payloadsLFI(4, nil) {
+		if r, ok := tentar(context.Background(), srv.Client(), p, pontos[0], pay, 1<<20, oraculo{}, semTeto()); ok {
+			t.Fatalf("falso positivo por token fraco: payload %q confirmou com prova %q", pay.Valor, r.Ver.Evidencia)
+		}
+	}
+}
+
+func TestHostsConfirmaComAssinaturaForte(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("page"), "etc/hosts") {
+			io.WriteString(w, "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n")
+			return
+		}
+		io.WriteString(w, "<h1>home</h1>")
+	}))
+	defer srv.Close()
+
+	p, _ := novoPedido(srv.URL+"/i.php?page=home", "", "", nil, "")
+	pontos, _ := p.Resolver([]string{"query:page"})
+	achou := false
+	for _, pay := range payloadsLFI(4, nil) {
+		if r, ok := tentar(context.Background(), srv.Client(), p, pontos[0], pay, 1<<20, oraculo{}, semTeto()); ok && strings.Contains(pay.Valor, "etc/hosts") {
+			achou = true
+			if !strings.Contains(r.Ver.Evidencia, "localhost") {
+				t.Errorf("evidência sem a linha de hosts: %q", r.Ver.Evidencia)
+			}
+		}
+	}
+	if !achou {
+		t.Error("a linha forte de /etc/hosts não foi reconhecida")
+	}
+}
+
+func TestEnvironConfirmaPorNUL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("page"), "environ") {
+			io.WriteString(w, "USER=root\x00PATH=/usr/local/bin:/usr/bin:/bin\x00HOME=/root\x00")
+			return
+		}
+		io.WriteString(w, "<h1>home</h1>")
+	}))
+	defer srv.Close()
+
+	p, _ := novoPedido(srv.URL+"/i.php?page=home", "", "", nil, "")
+	pontos, _ := p.Resolver([]string{"query:page"})
+	achou := false
+	for _, pay := range payloadsLFI(4, nil) {
+		if _, ok := tentar(context.Background(), srv.Client(), p, pontos[0], pay, 1<<20, oraculo{}, semTeto()); ok && strings.Contains(pay.Valor, "environ") {
+			achou = true
+		}
+	}
+	if !achou {
+		t.Error("o formato NUL-terminado de /proc/self/environ não foi reconhecido")
+	}
+}
+
 func TestFluxoContraAlvoQueNaoTemNada(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "<h1>nada aqui</h1><!-- erro: arquivo nao encontrado -->")

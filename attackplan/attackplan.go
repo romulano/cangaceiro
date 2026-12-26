@@ -19,6 +19,7 @@
 package attackplan
 
 import (
+	"net"
 	"sort"
 	"strings"
 
@@ -282,14 +283,38 @@ func internalLike(hosts []store.Asset) []string {
 	return capList(out, 5)
 }
 
+// privateCIDRs: faixas RFC 1918/loopback/link-local (v4 e v6). Usar CIDR em vez
+// de prefixo de string evita o falso-positivo do antigo "172.2" (que também
+// pegava IPs PÚBLICOS 172.2.x e 172.200–172.255, fora da faixa privada
+// 172.16.0.0/12).
+var privateCIDRs = func() []*net.IPNet {
+	nets := make([]*net.IPNet, 0, 8)
+	for _, c := range []string{
+		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+		"127.0.0.0/8", "169.254.0.0/16",
+		"::1/128", "fc00::/7", "fe80::/10",
+	} {
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			nets = append(nets, n)
+		}
+	}
+	return nets
+}()
+
 func isPrivate(h string) bool {
-	return strings.HasPrefix(h, "10.") || strings.HasPrefix(h, "192.168.") ||
-		strings.HasPrefix(h, "127.") || strings.HasPrefix(h, "169.254.") ||
-		strings.HasPrefix(h, "172.16.") || strings.HasPrefix(h, "172.17.") ||
-		strings.HasPrefix(h, "172.18.") || strings.HasPrefix(h, "172.19.") ||
-		strings.HasPrefix(h, "172.2") || strings.HasPrefix(h, "172.30.") ||
-		strings.HasPrefix(h, "172.31.") || strings.Contains(h, ".internal") ||
-		strings.Contains(h, ".local")
+	if strings.Contains(h, ".internal") || strings.Contains(h, ".local") {
+		return true
+	}
+	ip := net.ParseIP(strings.TrimSpace(h))
+	if ip == nil {
+		return false
+	}
+	for _, n := range privateCIDRs {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func capList(s []string, n int) []string {

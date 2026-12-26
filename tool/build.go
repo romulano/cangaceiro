@@ -8,8 +8,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
+
+var buildSeq uint64
 
 var reToolName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 
@@ -73,18 +77,48 @@ func BuildProgram(ctx context.Context, toolDir, name, cacheDir string, timeout t
 		cmd.Dir = absDir
 		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+":"+os.Getenv("PATH"),
 			"GOPROXY=off", "GOCACHE="+absCache, "GOFLAGS=-buildvcs=false")
+		// Mata o grupo de processos no cancelamento: sem Setpgid, matar o 'sh'
+		// deixaria o 'go build' filho órfão.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process != nil {
+				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+			return nil
+		}
 	} else {
+		cname := fmt.Sprintf("cangaceiro-build-%d-%d", os.Getpid(), atomic.AddUint64(&buildSeq, 1))
 		cmd = exec.CommandContext(ctx, bin,
-			"run", "--rm",
+			"run", "--rm", "--name", cname,
 			"-v", absDir+":/app", "-w", "/app",
 			"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 			"-v", absCache+":/gocache",
 			"-e", "GOPROXY=off", "-e", "GOCACHE=/gocache", "-e", "GOFLAGS=-buildvcs=false",
 			"-e", "GOPATH=/tmp/gopath", "-e", "HOME=/tmp",
 			goImage, "sh", "-c", "export PATH=/usr/local/go/bin:$PATH; "+script)
+		// Sem --name + kill, o cancelamento mataria só o cliente docker e o
+		// container de build ficaria órfão rodando.
+		cmd.Cancel = func() error {
+			kctx, kcancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer kcancel()
+			_ = exec.CommandContext(kctx, bin, "kill", cname).Run()
+			if cmd.Process != nil {
+				return cmd.Process.Kill()
+			}
+			return nil
+		}
 	}
-	out, runErr := cmd.CombinedOutput()
-	text := string(out)
+	cmd.WaitDelay = 10 * time.Second
+	// Teto de memória na captura (a saída de compilador é pequena, mas sem teto
+	// um programa gerado hostil poderia inflá-la).
+	cw := &cappedWriter{limit: 1 << 20}
+	cmd.Stdout = cw
+	cmd.Stderr = cw
+	runErr := cmd.Run()
+	text := string(cw.buf)
+	if cw.dropped {
+		text += "\n...[saída truncada]"
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return text, fmt.Errorf("compilação estourou o tempo (%s)", timeout)
 	}

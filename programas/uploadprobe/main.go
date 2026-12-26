@@ -596,6 +596,44 @@ func criterioOK(o *options, up, chk *respUpload) (bool, string) {
 	return true, strings.Join(partes, " e ")
 }
 
+func nomeControle(o *options) string {
+	base := primeiro(o.name, nomeBase)
+	base = strings.TrimSuffix(base, filepath.Ext(base))
+	if base == "" {
+		base = nomeBase
+	}
+	return base + ".txt"
+}
+
+func uploadControle(ctx context.Context, client *http.Client, o *options) (*respUpload, string) {
+	nome := nomeControle(o)
+	r, err := enviar(ctx, client, o, []byte("uploadprobe arquivo de controle benigno\n"), nome, "text/plain")
+	if err != nil {
+		return nil, nome
+	}
+	return r, nome
+}
+
+// respEquivalente diz se duas respostas de upload são indistinguíveis a menos do
+// nome ecoado: mesmo status e mesmo corpo depois de mascarar o nome do arquivo.
+func respEquivalente(a, b *respUpload, nomeA, nomeB string) bool {
+	if a.status != b.status {
+		return false
+	}
+	return normalizaResp(a.body, nomeA) == normalizaResp(b.body, nomeB)
+}
+
+func normalizaResp(body, nome string) string {
+	s := corta200(body)
+	base := strings.TrimSuffix(nome, filepath.Ext(nome))
+	for _, frag := range []string{nome, base} {
+		if frag != "" {
+			s = strings.ReplaceAll(s, frag, "F")
+		}
+	}
+	return s
+}
+
 func sweepPayloads(ctx context.Context, client *http.Client, o *options) (string, bool) {
 	exts := o.exts
 	if len(exts) == 0 {
@@ -609,6 +647,12 @@ func sweepPayloads(ctx context.Context, client *http.Client, o *options) (string
 	var amostra string
 	amostraStatus, tentados := 0, 0
 	enviadas := map[string]bool{}
+	// Sem critério explícito, "aceito (2xx)" não prova nada: exige um controle
+	// benigno (.txt) e só vira crit se a resposta ao payload DIFERIR dele.
+	semCriterio := o.okStatus == 0 && o.okMatch == "" && o.checkURL == ""
+	var ctrl *respUpload
+	var ctrlNome string
+	igualControle := false
 	for _, p := range catalogoPayloads {
 		if p.Builder && p.Build == nil {
 			fmt.Fprintf(os.Stderr, "[sweep] pula %-20s (receita — precisa de passo local)\n", p.Nome)
@@ -671,6 +715,21 @@ func sweepPayloads(ctx context.Context, client *http.Client, o *options) (string
 					}
 				}
 			}
+			if ok && semCriterio {
+				if ctrl == nil {
+					ctrl, ctrlNome = uploadControle(ctx, client, o)
+				}
+				switch {
+				case ctrl == nil:
+					fmt.Fprintf(os.Stderr, "[sweep] %-26s aceito (%d), mas o controle benigno não subiu para comparar — sem oráculo negativo, não afirmo crit (info)\n", p.Nome, up.status)
+					ok, motivo, igualControle = false, "", true
+				case respEquivalente(ctrl, up, ctrlNome, nome):
+					fmt.Fprintf(os.Stderr, "[sweep] %-26s aceito (%d) igual a um controle benigno (%s) — aceitar upload não é prova de execução (info)\n", p.Nome, up.status, ctrlNome)
+					ok, motivo, igualControle = false, "", true
+				default:
+					motivo += " — e a resposta DIFERE de um controle benigno (" + ctrlNome + ")"
+				}
+			}
 			rotulo := p.Nome
 			if ext != "" {
 				rotulo += " " + normExt(ext)
@@ -701,7 +760,15 @@ func sweepPayloads(ctx context.Context, client *http.Client, o *options) (string
 		}
 	}
 
-	if amostra != "" {
+	switch {
+	case igualControle:
+		emit("finding", evt{
+			"ftype": "file-upload-accepted-no-oracle", "sev": "info",
+			"title":  "sweep: uploads aceitos, sem prova de execução",
+			"detail": "payload(s) perigoso(s) foram aceitos (2xx) com resposta equivalente à de um controle benigno — aceitar um upload não prova execução. Confirme com -check 'http://alvo/uploads/UP.EXT?cmd=id', ou dê um sinal do alvo com -ok-match/-ok-status.",
+			"url":    o.url,
+		})
+	case amostra != "":
 		det := diagnosticoRejeicao(tentados, amostraStatus, amostra, len(respostas) == 1, enviadas)
 		fmt.Fprintf(os.Stderr, "[sweep] resposta do alvo (%dx): %d %q\n", tentados, amostraStatus, amostra)
 		emit("finding", evt{

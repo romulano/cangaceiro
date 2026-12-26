@@ -94,7 +94,7 @@ func parseTLV(b []byte, off int) (derNode, int, error) {
 	off++
 	if l&0x80 != 0 {
 		nbytes := l & 0x7f
-		if nbytes == 0 || off+nbytes > len(b) {
+		if nbytes == 0 || nbytes > 4 || off+nbytes > len(b) {
 			return derNode{}, 0, errors.New("DER: comprimento longo inválido")
 		}
 		l = 0
@@ -103,7 +103,7 @@ func parseTLV(b []byte, off int) (derNode, int, error) {
 			off++
 		}
 	}
-	if off+l > len(b) {
+	if l < 0 || off+l > len(b) {
 		return derNode{}, 0, fmt.Errorf("DER: conteúdo além do buffer (len=%d)", l)
 	}
 	n.content = b[off : off+l]

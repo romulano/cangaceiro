@@ -139,6 +139,48 @@ func env(key, def string) string {
 	return def
 }
 
+func envTruthy(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(env(key, ""))) {
+	case "1", "true", "yes", "sim", "on":
+		return true
+	}
+	return false
+}
+
+// hostPortsOf devolve o host:porta de cada URL (inferindo a porta do esquema
+// quando ausente). Usado para listar os endpoints do operador a proteger.
+func hostPortsOf(urls ...string) []string {
+	var out []string
+	for _, raw := range urls {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		port := u.Port()
+		if port == "" {
+			if u.Scheme == "https" {
+				port = "443"
+			} else {
+				port = "80"
+			}
+		}
+		host := u.Hostname()
+		if host == "" {
+			// addr sem host (ex.: ":8799" / "http://:8799", bind em todas as
+			// interfaces): protege ao menos o loopback, por onde o agente no
+			// mesmo host alcança o serviço (normEndpoint colapsa 0.0.0.0 e
+			// qualquer loopback para 127.0.0.1). Antes era descartado.
+			host = "127.0.0.1"
+		}
+		out = append(out, host+":"+port)
+	}
+	return out
+}
+
 func genToken() string {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -336,6 +378,14 @@ func main() {
 	}()
 	proxyURL := reachableProxyURL(*proxyAddr)
 
+	// Opt-in por missão: loopback como ALVO (ex.: backend RDP 127.0.0.1 do gateway
+	// Myrtille). Default OFF. Mesmo ON, os endpoints do operador (LLM/proxy/
+	// Gaiola/painel) seguem barrados por host:porta via DenyEndpoint.
+	allowLoopback := envTruthy("CANGACEIRO_ALLOW_LOOPBACK_ALVO")
+	// operatorEndpoints: serviços do operador em host:porta que o agente nunca
+	// pode alcançar (além do LLM, tratado por denyGateway).
+	operatorEndpoints := hostPortsOf(proxyURL, "http://"+*addr, env("GAIOLA_URL", "http://127.0.0.1:8080"))
+
 	httpTool, err := tool.NewHTTP(proxyURL, ca.CertPath())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "não montei http_request:", err)
@@ -447,7 +497,14 @@ func main() {
 	}
 	sc := scope.Parse(scopeEntries)
 	for _, gw := range gatewayURLs(*baseURL, profileStore) {
-		denyGateway(sc, gw, scopeEntries)
+		denyGateway(sc, gw, scopeEntries, allowLoopback)
+	}
+	// Mesma proteção que o dispatcher de missão aplica: os endpoints do operador
+	// (LLM, proxy, Gaiola, painel) ficam SEMPRE barrados também no chat, e o
+	// opt-in de loopback-como-alvo é honrado aqui também.
+	sc.DenyEndpoint(operatorEndpoints...)
+	if allowLoopback {
+		sc.AllowLoopback(true)
 	}
 
 	in := bufio.NewReader(os.Stdin)
@@ -524,9 +581,11 @@ func main() {
 			tasks: taskStore, profiles: profileStore, settings: settingsStore,
 			px: px, proxies: proxyStore, vpns: vpnStore, skills: skillStore, knowledge: knowledgeStore, gaiola: gaiola, gaiolaTok: gaiolaTok, integrations: integrationHub, ponte: ponte.Nova(ponte.Fonte{Store: st, Tasks: taskStore}, store.OpenPonte(db), os.Stderr), ponteAddr: *ponteAddr, knowledgeTool: knowledgeTool, forge: forgeTool, shield: shd, brk: brk, roeDesc: roeDesc, progsDir: absProgs,
 			baseURL: *baseURL, maxSteps: *maxSteps, workers: *workers, rounds: *rounds, compactK: *compactK,
-			modDir:  *modDir,
-			dataDir: absData,
-			workDir: absWork,
+			modDir:            *modDir,
+			dataDir:           absData,
+			workDir:           absWork,
+			allowLoopback:     allowLoopback,
+			operatorEndpoints: operatorEndpoints,
 		})
 		return
 	}
@@ -598,7 +657,7 @@ func main() {
 			}
 			sc = scope.Parse(entries)
 			for _, gw := range gatewayURLs(*baseURL, profileStore) {
-				denyGateway(sc, gw, entries)
+				denyGateway(sc, gw, entries, allowLoopback)
 			}
 			g.Scope = sc
 			px.SetScope(sc)
@@ -624,8 +683,11 @@ func main() {
 			if err := mission.Run(ctx, goal); err != nil {
 				if ctx.Err() != nil {
 					fmt.Println("\n(missão cancelada)")
+					// Rearma o sinal para o próximo comando, liberando antes o handler
+					// anterior: sem o stop() antigo, cada cancelamento vazava uma
+					// goroutine e um registro de sinal.
+					stop()
 					ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-					_ = stop
 				} else {
 					fmt.Fprintln(os.Stderr, "\033[31merro na missão:\033[0m", err)
 				}
@@ -642,8 +704,8 @@ func main() {
 		if _, err := ag.Run(ctx, input); err != nil {
 			if ctx.Err() != nil {
 				fmt.Println("\n(turno cancelado)")
+				stop() // libera o handler anterior antes de rearmar (senão vaza)
 				ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-				_ = stop
 				continue
 			}
 			fmt.Fprintln(os.Stderr, "\033[31merro:\033[0m", err)
@@ -810,10 +872,16 @@ type serverDeps struct {
 	workers       int
 	rounds        int
 	compactK      int
+	// allowLoopback: opt-in (CANGACEIRO_ALLOW_LOOPBACK_ALVO) para loopback como alvo.
+	allowLoopback bool
+	// operatorEndpoints: host:porta dos serviços do operador (proxy, painel,
+	// Gaiola) sempre barrados; o LLM é tratado à parte por denyGateway.
+	operatorEndpoints []string
 }
 
 func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool, d *serverDeps) {
 	noteBox := &agent.NoteBox{}
+	runReg := agent.NewRunRegistry()
 	var scopeMu sync.RWMutex
 	getScope := func() string { scopeMu.RLock(); defer scopeMu.RUnlock(); return *scopeDesc }
 	setScope := func(v string) { scopeMu.Lock(); *scopeDesc = v; scopeMu.Unlock() }
@@ -854,7 +922,7 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 		fmt.Fprintf(d.hub, "\033[36m[escopo]\033[0m + %s (auto)\n", joined)
 	}
 	srv := &server.Server{
-		Store: d.st, Hub: d.hub, Token: token, Notes: noteBox,
+		Store: d.st, Hub: d.hub, Token: token, Notes: noteBox, Runs: runReg,
 		Tasks: d.tasks, Profiles: d.profiles, Client: d.client, Settings: d.settings,
 		Proxies: d.proxies, Vpns: d.vpns, Skills: d.skills, Knowledge: d.knowledge, Gaiola: d.gaiola, Integrations: d.integrations, Ponte: d.ponte, ProgsDir: d.progsDir,
 		Scope: getScope,
@@ -972,7 +1040,12 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 				return fmt.Errorf("defina um escopo (campo scope da tarefa) antes de executar")
 			}
 			for _, gw := range gatewayURLs(d.baseURL, d.profiles) {
-				denyGateway(d.g.Scope, gw, t.Scope)
+				denyGateway(d.g.Scope, gw, t.Scope, d.allowLoopback)
+			}
+			// Serviços do operador (proxy, painel, Gaiola) sempre barrados por host:porta.
+			d.g.Scope.DenyEndpoint(d.operatorEndpoints...)
+			if d.allowLoopback {
+				d.g.Scope.AllowLoopback(true)
 			}
 			for _, e := range t.OutScope {
 				if e = strings.TrimSpace(e); e != "" {
@@ -1007,6 +1080,7 @@ func runServer(addr, proxyURL, token string, scopeDesc *string, autoApprove bool
 				ScopeDesc: getScope(), Out: d.hub, MaxRounds: rounds, WorkerSteps: steps, Workers: workers,
 				MaxDuration:  maxDur,
 				Notes:        noteBox,
+				Runs:         runReg,
 				Skills:       d.skills,
 				Knowledge:    d.knowledge,
 				Integrations: d.integrations,
@@ -1327,16 +1401,33 @@ func gatewayURLs(baseURL string, ps *store.ProfileStore) []string {
 	return out
 }
 
-func denyGateway(sc *scope.Scope, baseURL string, entries []string) {
+func denyGateway(sc *scope.Scope, baseURL string, entries []string, allowLoopback bool) {
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Hostname() == "" {
 		return
 	}
 	gw := strings.ToLower(u.Hostname())
+	// Protege SEMPRE o endpoint exato (host:porta) do gateway, por porta — assim
+	// a proteção sobrevive mesmo quando o loopback é liberado como alvo.
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	sc.DenyEndpoint(gw + ":" + port)
 	for _, e := range entries {
 		if strings.ToLower(strings.TrimSpace(e)) == gw {
 			return
 		}
+	}
+	// Deny do HOST inteiro (comportamento legado) — exceto quando o operador
+	// liberou loopback como alvo e este gateway é loopback: aí o host fica
+	// acessível, mas o endpoint do serviço continua barrado pelo DenyEndpoint.
+	if allowLoopback && scope.IsLoopbackHost(gw) {
+		return
 	}
 	sc.Deny(gw)
 }

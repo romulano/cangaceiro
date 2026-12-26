@@ -211,15 +211,17 @@ func removeMarcadasPorHost(lines []string, hosts []string) []string {
 	for _, l := range lines {
 		if ehMarcada(l) {
 			f := campos(l)
-			hit := false
-			for _, n := range f[1:] {
-				if want[strings.ToLower(n)] {
-					hit = true
-					break
+			if len(f) >= 2 {
+				hit := false
+				for _, n := range f[1:] {
+					if want[strings.ToLower(n)] {
+						hit = true
+						break
+					}
 				}
-			}
-			if hit {
-				continue
+				if hit {
+					continue
+				}
 			}
 		}
 		out = append(out, l)

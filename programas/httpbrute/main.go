@@ -354,6 +354,7 @@ type brute struct {
 	done       int64
 	errs       int64
 	resp       int64
+	instavel   int64
 	lastEr     string
 	start      time.Time
 	stop       context.CancelFunc
@@ -442,16 +443,51 @@ func (b *brute) do(ctx context.Context, a attempt) (status int, size int, body s
 }
 
 func (b *brute) calibrate(ctx context.Context, user string) {
-	st, sz, body, err := b.do(ctx, attempt{user, "senha-que-nao-existe-a1b2c3d4"})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[!] calibração falhou: %v\n", err)
+	var sts, szs []int
+	var lastBody string
+	var lastErr error
+	for i := 0; i < 3; i++ {
+		st, sz, body, err := b.do(ctx, attempt{user, fmt.Sprintf("senha-que-nao-existe-%d-a1b2c3d4", i)})
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		sts, szs, lastBody = append(sts, st), append(szs, sz), body
+	}
+	if len(sts) == 0 {
+		fmt.Fprintf(os.Stderr, "[!] calibração falhou: %v\n", lastErr)
 		return
 	}
-	b.baseStatus, b.baseSize, b.baseBody = st, sz, body
-	if b.o.failStr == "" && b.o.successStr == "" && len(b.o.okCodes) == 0 && len(b.o.failCodes) == 0 {
-		b.o.failCodes[st] = true
-		b.o.failSize = sz
-		fmt.Fprintf(os.Stderr, "[*] calibração: falha = status %d, tamanho %d (use -F/-S/-mc para forçar outro oráculo)\n", st, sz)
+	b.baseStatus, b.baseSize, b.baseBody = sts[0], szs[0], lastBody
+	if !(b.o.failStr == "" && b.o.successStr == "" && len(b.o.okCodes) == 0 && len(b.o.failCodes) == 0) {
+		return
+	}
+	statusEstavel := true
+	for _, s := range sts {
+		if s != sts[0] {
+			statusEstavel = false
+		}
+	}
+	tamEstavel := true
+	margem := szs[0] / 20
+	if margem < 32 {
+		margem = 32
+	}
+	for _, z := range szs {
+		if d := z - szs[0]; d > margem || d < -margem {
+			tamEstavel = false
+		}
+	}
+	switch {
+	case statusEstavel && tamEstavel:
+		b.o.failCodes[sts[0]] = true
+		b.o.failSize = szs[0]
+		fmt.Fprintf(os.Stderr, "[*] calibração: falha = status %d, tamanho ~%d (%d amostras; use -F/-S/-mc para forçar outro oráculo)\n", sts[0], szs[0], len(sts))
+	case statusEstavel:
+		b.o.failCodes[sts[0]] = true
+		fmt.Fprintf(os.Stderr, "[*] calibração: falha = status %d, mas o tamanho oscila entre amostras (%v) — tamanho desligado como oráculo; use -F/-S/-mc\n", sts[0], szs)
+	default:
+		fmt.Fprintf(os.Stderr, "[*] calibração: baseline instável (status %v) — não dá para calibrar sozinho; use -F/-S/-mc/-fc\n", sts)
 	}
 }
 
@@ -498,6 +534,32 @@ func (b *brute) hit(a attempt) {
 	if !b.o.continueAll {
 		b.stop()
 	}
+}
+
+var ctlSeq int64
+
+// controleNeg devolve um par improvável (usuário e senha aleatórios) para o
+// controle negativo: nenhum alvo deve autenticá-lo.
+func controleNeg() attempt {
+	tok := strconv.FormatInt(atomic.AddInt64(&ctlSeq, 1), 36) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	return attempt{"nu-" + tok + "-x9q", "np-" + tok + "-z7w"}
+}
+
+// confirmar repete o acerto (tem de reproduzir) e manda um controle negativo: se
+// uma credencial aleatória também "passa" no oráculo, ele não separa acerto de
+// falha, então o acerto é descartado (incrementa b.instavel).
+func (b *brute) confirmar(ctx context.Context, a attempt) bool {
+	st, sz, body, err := b.do(ctx, a)
+	if err != nil || !b.success(st, sz, body) {
+		return false
+	}
+	c := controleNeg()
+	st2, sz2, body2, err := b.do(ctx, c)
+	if err == nil && b.success(st2, sz2, body2) {
+		atomic.AddInt64(&b.instavel, 1)
+		return false
+	}
+	return true
 }
 
 func main() {
@@ -593,7 +655,16 @@ func runForm(ctx context.Context, b *brute, total int) {
 					fmt.Fprintf(os.Stderr, "    %s:%s -> %d (%d bytes)\n", a.user, a.pass, st, sz)
 				}
 				if b.success(st, sz, body) {
-					b.hit(a)
+					if b.confirmar(ctx, a) {
+						b.hit(a)
+					} else if atomic.LoadInt64(&b.instavel) >= 3 {
+						fmt.Fprintln(os.Stderr, "[!] três acertos seguidos derrubados pelo controle negativo: o oráculo não separa acerto de falha neste alvo — use -F/-S/-mc")
+						emit("log", ev{"lvl": "warn", "msg": "oráculo instável; brute abortado"})
+						b.stop()
+						return
+					} else if o.verbose {
+						fmt.Fprintf(os.Stderr, "    candidato descartado (%s:%s) — não reproduziu ou controle negativo também passou\n", a.user, a.pass)
+					}
 				}
 				if n%500 == 0 {
 					fmt.Fprintf(os.Stderr, "[*] %d/%d tentativas (%.0f/s)\n",

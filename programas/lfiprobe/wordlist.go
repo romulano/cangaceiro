@@ -12,10 +12,10 @@ var assinaturas = []struct{ marca, prova string }{
 	{"etc/passwd", "root:x:"},
 	{"etc/shadow", "root:"},
 	{"etc/group", "root:x:0:"},
-	{"etc/hosts", "localhost"},
+	{"etc/hosts", assHosts},
 	{"etc/hostname", ""},
 	{"etc/issue", ""},
-	{"proc/self/environ", "PATH="},
+	{"proc/self/environ", assEnviron},
 	{"proc/version", "Linux version"},
 	{"proc/net/tcp", "local_address"},
 	{"etc/ssh/sshd_config", "Port "},
@@ -23,7 +23,7 @@ var assinaturas = []struct{ marca, prova string }{
 	{".ssh/authorized_keys", "ssh-"},
 	{".bash_history", ""},
 	{"win.ini", "for 16-bit app support"},
-	{"system32/drivers/etc/hosts", "localhost"},
+	{"system32/drivers/etc/hosts", assHosts},
 	{"boot.ini", "boot loader"},
 	{"wp-config.php", "DB_PASSWORD"},
 	{".env", "="},
@@ -107,6 +107,7 @@ type oraculo struct {
 	Status  int
 	Tamanho int
 	Amostra string
+	Corpo   string
 	Valido  bool
 }
 

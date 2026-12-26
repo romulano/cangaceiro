@@ -325,7 +325,7 @@ func loadTargets(o *options) []*target {
 		if t.typ == htUnixCrypt && !strings.HasPrefix(t.digest, "$1$") &&
 			!strings.HasPrefix(t.digest, "$5$") && !strings.HasPrefix(t.digest, "$6$") {
 		}
-		if t.typ != htNTLM && t.typ != htUnixCrypt {
+		if t.typ != htUnixCrypt {
 			t.digest = strings.ToLower(t.digest)
 		}
 		out = append(out, t)

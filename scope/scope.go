@@ -19,10 +19,19 @@ type Scope struct {
 	denied        map[string]bool
 	deniedDomains []string
 	deniedCIDRs   []*net.IPNet
+	// deniedEndpoints: host:porta SEMPRE bloqueados (serviços do próprio
+	// operador — LLM, proxy de gravação, Gaiola, painel). Protege por PORTA,
+	// então sobrevive mesmo quando o loopback é liberado como alvo.
+	deniedEndpoints map[string]bool
+	// loopbackOK: quando true, loopback (127/8, ::1, 0.0.0.0, localhost) conta
+	// como EM ESCOPO — exceto os deniedEndpoints. Opt-in por missão
+	// (CANGACEIRO_ALLOW_LOOPBACK_ALVO), para casos tipo gateway Myrtille cujo
+	// alvo RDP é o próprio localhost do alvo.
+	loopbackOK bool
 }
 
 func Parse(entries []string) *Scope {
-	s := &Scope{hosts: map[string]bool{}, autoHosts: map[string]string{}, autoLine: map[string]int{}, denied: map[string]bool{}}
+	s := &Scope{hosts: map[string]bool{}, autoHosts: map[string]string{}, autoLine: map[string]int{}, denied: map[string]bool{}, deniedEndpoints: map[string]bool{}}
 	for _, e := range entries {
 		add(s, e)
 	}
@@ -38,6 +47,12 @@ func (s *Scope) Clone() *Scope {
 		autoLine:  make(map[string]int, len(s.autoLine)),
 		autoSeq:   s.autoSeq,
 		denied:    make(map[string]bool, len(s.denied)),
+
+		deniedEndpoints: make(map[string]bool, len(s.deniedEndpoints)),
+		loopbackOK:      s.loopbackOK,
+	}
+	for k, v := range s.deniedEndpoints {
+		cp.deniedEndpoints[k] = v
 	}
 	for k, v := range s.hosts {
 		cp.hosts[k] = v
@@ -333,6 +348,11 @@ func (s *Scope) InScope(host string) bool {
 	if !s.activeLocked() {
 		return true
 	}
+	// Opt-in da missão: loopback como alvo. A proteção dos serviços do operador
+	// NÃO depende disto — é por host:porta (deniedEndpoints), imposta no guard.
+	if s.loopbackOK && IsLoopbackHost(host) {
+		return true
+	}
 	if s.hosts[host] {
 		return true
 	}
@@ -485,6 +505,36 @@ func isCmdSep(b byte) bool {
 
 const hostTrimCut = ".,;:!?)(][}{<>|&'\"`\\=*"
 
+// urlPathSpans devolve os trechos [início,fim) que cobrem path/query/fragment
+// de cada URL casada por reURL — ou seja, tudo DEPOIS da autoridade. O host de
+// conexão de uma URL é a autoridade (já extraída pela reURL); nada no
+// path/query/fragment é destino, então um token com cara de domínio ali (ex.:
+// ?email=foo@maildrop.cc, ?next=outro.com) é dado, não alvo.
+func urlPathSpans(text string) [][2]int {
+	var spans [][2]int
+	for _, loc := range reURL.FindAllStringIndex(text, -1) {
+		u := text[loc[0]:loc[1]]
+		si := strings.Index(u, "://")
+		if si < 0 {
+			continue
+		}
+		base := loc[0] + si + 3
+		if j := strings.IndexAny(u[si+3:], "/?#"); j >= 0 {
+			spans = append(spans, [2]int{base + j, loc[1]})
+		}
+	}
+	return spans
+}
+
+func inSpans(spans [][2]int, pos int) bool {
+	for _, s := range spans {
+		if pos >= s[0] && pos < s[1] {
+			return true
+		}
+	}
+	return false
+}
+
 func Extract(text string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -495,6 +545,7 @@ func Extract(text string) []string {
 			out = append(out, h)
 		}
 	}
+	pathSpans := urlPathSpans(text)
 	for _, u := range reURL.FindAllString(text, -1) {
 		host := hostFromURL(u)
 		if host == "" {
@@ -524,11 +575,25 @@ func Extract(text string) []string {
 		if loc[0] > 0 && text[loc[0]-1] == '/' {
 			continue
 		}
+		// Dentro do path/query/fragment de uma URL: o host de conexão é a
+		// autoridade (já extraída pela reURL). O que vem depois é dado — um
+		// domínio ali (?email=foo@maildrop.cc) não é alvo.
+		if inSpans(pathSpans, loc[0]) {
+			continue
+		}
 		if inNetworkCmd(text, loc[0]) {
 			if isFileName(hl) && !isRealTLDExt(hl) {
 				continue
 			}
 			keep(h)
+			continue
+		}
+		// Fora de comando de rede, um domínio precedido de '@' pode ser a
+		// parte-domínio de um email usado como DADO (ex.: E='x@maildrop.cc') OU o
+		// host de uma string de conexão com userinfo (ex.: impacket-secretsdump
+		// CORP/admin:pass@dc.corp.local, cujo verbo não está em networkCmds).
+		// Descartar só o primeiro: atHostIsData distingue pelos dois casos.
+		if loc[0] > 0 && text[loc[0]-1] == '@' && atHostIsData(text, loc[0]-1) {
 			continue
 		}
 		if isFileName(hl) {
@@ -583,10 +648,38 @@ func codeNotHost(text string, end int, hl string) bool {
 	return false
 }
 
+// atHostIsData decide se o '@' em atIdx separa DADO (parte-domínio de um email,
+// ex.: E='x@maildrop.cc' ou um bare foo@maildrop.cc) de um HOST de conexão
+// (userinfo user:pass@host, CORP/admin:pass@host). Varre do '@' para trás até a
+// fronteira do token shell (aspas são transparentes). Regra: um '=' antes da
+// fronteira ⇒ lado direito de atribuição/parâmetro ⇒ dado; um userinfo com ':'
+// ou '/' ⇒ credencial de conexão ⇒ host; um token "simples" (sem ':' nem '/')
+// ⇒ email ⇒ dado.
+func atHostIsData(text string, atIdx int) bool {
+	hasCred := false
+	for i := atIdx - 1; i >= 0; i-- {
+		switch text[i] {
+		case ' ', '\t', '\n', '\r', ';', '|', '&', '(', ')', '`', '<', '>', ',':
+			return !hasCred
+		case '=':
+			return true
+		case ':', '/':
+			hasCred = true
+		}
+	}
+	return !hasCred
+}
+
 func hostFromURL(u string) string {
 	u = strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(u), "http://"), "https://")
 	if i := strings.IndexAny(u, "/?#"); i >= 0 {
 		u = u[:i]
+	}
+	// Remove userinfo (user:pass@) antes de separar host:porta — senão
+	// https://admin:pass@inscope.com/ viraria o pseudo-host "admin" (falso
+	// positivo que bloquearia um host EM escopo).
+	if at := strings.LastIndex(u, "@"); at >= 0 {
+		u = u[at+1:]
 	}
 	if h, _, err := net.SplitHostPort(u); err == nil {
 		return h
@@ -601,6 +694,9 @@ func hostFromURLRaw(u string) string {
 	if i := strings.IndexAny(u, "/?#"); i >= 0 {
 		u = u[:i]
 	}
+	if at := strings.LastIndex(u, "@"); at >= 0 {
+		u = u[at+1:]
+	}
 	if h, _, err := net.SplitHostPort(u); err == nil {
 		return h
 	}
@@ -611,6 +707,114 @@ var payloadFlagVal = regexp.MustCompile(`(?i)(^|[\s;|&(])(?:-d|--data(?:-raw|-bi
 
 func stripPayloadValues(cmd string) string {
 	return payloadFlagVal.ReplaceAllString(cmd, "$1 ")
+}
+
+// nonTargetFlagVal casa flags de programas do arsenal cujo VALOR é um
+// banner/versão/produto/assinatura/hash/CPE — NUNCA um host de conexão. Sem
+// isto, uma versão em quad pontilhado (ex.: "2.9.2.0", passada a cvecheck por
+// -banner/-version) casa reIPv4 e é barrada como "fora do escopo". Dropar só o
+// valor da flag preserva alvos reais passados em OUTRAS flags do mesmo comando
+// (ex.: portscan -alvo 10.0.0.5 -version 2.0 continua extraindo 10.0.0.5).
+var nonTargetFlagVal = regexp.MustCompile(`(?i)(^|[\s;|&(])--?(?:banner|version|ver|product|prod|fingerprint|fp|signature|sig|cpe|hash)(?:=|\s+)('[^']*'|"(?:\\.|[^"\\])*"|[^\s;|&]+)`)
+
+func stripNonTargetFlags(cmd string) string {
+	return nonTargetFlagVal.ReplaceAllString(cmd, "$1 ")
+}
+
+// IsLoopbackHost diz se o host é loopback/unspecified (127/8, ::1, 0.0.0.0) ou
+// um nome reservado de loopback.
+func IsLoopbackHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	switch host {
+	case "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback":
+		return true
+	}
+	host = strings.Trim(host, "[]")
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return false
+}
+
+// AllowLoopback liga/desliga o opt-in de loopback-como-alvo desta missão.
+func (s *Scope) AllowLoopback(v bool) { s.mu.Lock(); s.loopbackOK = v; s.mu.Unlock() }
+
+// LoopbackAllowed informa o estado do opt-in.
+func (s *Scope) LoopbackAllowed() bool { s.mu.RLock(); defer s.mu.RUnlock(); return s.loopbackOK }
+
+// normEndpoint normaliza "host:porta" (tira esquema/caminho, colapsa qualquer
+// loopback para 127.0.0.1) para casar deniedEndpoints de forma estável.
+func normEndpoint(ep string) string {
+	ep = strings.ToLower(strings.TrimSpace(ep))
+	ep = strings.TrimPrefix(strings.TrimPrefix(ep, "http://"), "https://")
+	if i := strings.IndexAny(ep, "/?#"); i >= 0 {
+		ep = ep[:i]
+	}
+	host, port, err := net.SplitHostPort(ep)
+	if err != nil || port == "" {
+		return ""
+	}
+	host = strings.Trim(host, "[]")
+	if host == "localhost" || host == "localhost.localdomain" || host == "ip6-localhost" || host == "ip6-loopback" {
+		host = "127.0.0.1"
+	} else if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return host + ":" + port
+}
+
+// DenyEndpoint marca host:porta como SEMPRE bloqueado (serviços do operador).
+func (s *Scope) DenyEndpoint(eps ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deniedEndpoints == nil {
+		s.deniedEndpoints = map[string]bool{}
+	}
+	for _, e := range eps {
+		if n := normEndpoint(e); n != "" {
+			s.deniedEndpoints[n] = true
+		}
+	}
+}
+
+// EndpointDenied diz se host:porta bate num endpoint protegido do operador.
+func (s *Scope) EndpointDenied(hostport string) bool {
+	n := normEndpoint(hostport)
+	if n == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.deniedEndpoints[n]
+}
+
+var reEndpoint = regexp.MustCompile(`(?i)(?:https?://)?(?:\[([0-9a-f:]+)\]|(\d{1,3}(?:\.\d{1,3}){3})|([a-z0-9][a-z0-9.-]*)):(\d{1,5})`)
+
+// ConnectEndpoints varre o preview CRU e devolve os host:porta citados
+// (normalizados). Usado pelo guard só para barrar endpoints protegidos do
+// operador — por isso varre tudo (inclusive corpo/headers), sem tirar payload.
+func ConnectEndpoints(preview string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range reEndpoint.FindAllStringSubmatch(preview, -1) {
+		host := m[1]
+		if host == "" {
+			host = m[2]
+		}
+		if host == "" {
+			host = m[3]
+		}
+		port := m[4]
+		if host == "" || port == "" {
+			continue
+		}
+		ep := normEndpoint(host + ":" + port)
+		if ep != "" && !seen[ep] {
+			seen[ep] = true
+			out = append(out, ep)
+		}
+	}
+	return out
 }
 
 var reForList = regexp.MustCompile(`(?s)\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.*?)(?:;|\n)\s*do\b`)
@@ -657,7 +861,7 @@ func ConnectTargets(tool, preview string) []string {
 				cmd = a.Args
 			}
 		}
-		return Extract(dropDataOnlyForLists(stripPayloadValues(cmd)))
+		return Extract(dropDataOnlyForLists(stripNonTargetFlags(stripPayloadValues(cmd))))
 	}
 }
 

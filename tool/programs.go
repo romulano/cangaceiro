@@ -194,8 +194,14 @@ func (t *ProgramRun) Run(ctx context.Context, raw json.RawMessage) (string, erro
 		shell += " " + a.Args
 	}
 
+	max := t.MaxOutput
+	if max <= 0 {
+		max = 64 * 1024
+	}
+
 	var out []byte
 	var runErr error
+	truncated := false
 	if t.Sandbox != nil {
 		out, runErr = t.Sandbox.Run(cctx, shell)
 	} else {
@@ -210,15 +216,22 @@ func (t *ProgramRun) Run(ctx context.Context, raw json.RawMessage) (string, erro
 			return nil
 		}
 		cmd.WaitDelay = 5 * time.Second
-		out, runErr = cmd.CombinedOutput()
+		// Teto de memória na captura (ver cappedWriter em bash.go): CombinedOutput
+		// bufferizava a saída inteira antes da truncagem — risco de OOM.
+		cw := &cappedWriter{limit: max}
+		cmd.Stdout = cw
+		cmd.Stderr = cw
+		runErr = cmd.Run()
+		out = cw.buf
+		truncated = cw.dropped
 	}
 	text := staleWarn + string(out)
-	max := t.MaxOutput
-	if max <= 0 {
-		max = 64 * 1024
-	}
 	if len(text) > max {
-		text = text[:max] + fmt.Sprintf("\n...[saída truncada em %d bytes]", max)
+		text = text[:max]
+		truncated = true
+	}
+	if truncated {
+		text += fmt.Sprintf("\n...[saída truncada em %d bytes]", max)
 	}
 	if cctx.Err() == context.DeadlineExceeded {
 		return text + fmt.Sprintf("\n...[programa interrompido: estourou o tempo de %s]", timeout), nil

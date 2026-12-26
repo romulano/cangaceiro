@@ -20,13 +20,21 @@ type payload struct {
 	Filtro  bool
 }
 
+// Assinaturas FORTES: um "localhost" ou "PATH=" soltos aparecem em qualquer
+// página; só confirma a leitura a linha de hosts (127.0.0.1<espaços>localhost) e
+// o formato NUL-terminado do /proc/self/environ (CHAVE=valor\x00).
+const (
+	assHosts   = `127\.0\.0\.1\s+localhost`
+	assEnviron = `PATH=[^\x00]*\x00`
+)
+
 var alvosLFI = []struct{ caminho, prova, sistema string }{
 	{"etc/passwd", "root:x:", "unix"},
-	{"etc/hosts", "localhost", "unix"},
-	{"proc/self/environ", "PATH=", "linux"},
+	{"etc/hosts", assHosts, "unix"},
+	{"proc/self/environ", assEnviron, "linux"},
 	{"proc/self/cmdline", "", "linux"},
 	{"windows/win.ini", "for 16-bit app support", "windows"},
-	{"windows/system32/drivers/etc/hosts", "localhost", "windows"},
+	{"windows/system32/drivers/etc/hosts", assHosts, "windows"},
 	{"proc/self/root/etc/passwd", "root:x:", "linux"},
 }
 
@@ -114,9 +122,28 @@ type veredito struct {
 	Extra      string
 }
 
+// bateProva casa a assinatura contra o corpo. A assinatura é tratada como regex
+// (cai para substring se não compilar) e precisa ter ≥1 caractere — assinatura
+// vazia nunca casa. Devolve o trecho exato que casou, para a evidência.
+func bateProva(prova, corpo string) (string, bool) {
+	if prova == "" || corpo == "" {
+		return "", false
+	}
+	if re, err := regexp.Compile(prova); err == nil {
+		if loc := re.FindStringIndex(corpo); loc != nil {
+			return corpo[loc[0]:loc[1]], true
+		}
+		return "", false
+	}
+	if strings.Contains(corpo, prova) {
+		return prova, true
+	}
+	return "", false
+}
+
 func avaliar(p payload, corpo string) veredito {
-	if p.Prova != "" && strings.Contains(corpo, p.Prova) {
-		return veredito{Confirmado: true, Evidencia: trechoAoRedor(corpo, p.Prova)}
+	if m, ok := bateProva(p.Prova, corpo); ok {
+		return veredito{Confirmado: true, Evidencia: trechoAoRedor(corpo, m)}
 	}
 	if strings.HasPrefix(p.Valor, "php://filter") {
 		if fonte, ok := fonteEmBase64(corpo); ok {

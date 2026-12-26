@@ -28,14 +28,17 @@ import (
 type RunTaskFunc func(ctx context.Context, t *store.Task, profile *store.LLMProfile) error
 
 type Server struct {
-	Store        *store.Store
-	Hub          *Hub
-	RunTask      RunTaskFunc
-	Client       *llm.Client
-	Scope        func() string
-	AddScope     func(string) (string, error)
-	Token        string
-	Notes        *agent.NoteBox
+	Store    *store.Store
+	Hub      *Hub
+	RunTask  RunTaskFunc
+	Client   *llm.Client
+	Scope    func() string
+	AddScope func(string) (string, error)
+	Token    string
+	Notes    *agent.NoteBox
+	// Runs: registro dos runs (workers) ativos da missão em curso, para listar e
+	// matar um run individual por /api/runs — direto, sem o canal do operador.
+	Runs         *agent.RunRegistry
 	Tasks        *store.TaskStore
 	Profiles     *store.ProfileStore
 	Proxies      *store.ProxyStore
@@ -72,6 +75,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/mission", s.handleMission)
 	mux.HandleFunc("/api/mission/cancel", s.handleCancel)
 	mux.HandleFunc("/api/mission/note", s.handleMissionNote)
+	mux.HandleFunc("/api/runs", s.handleRuns)
+	mux.HandleFunc("/api/runs/cancel", s.handleRunCancel)
 	mux.HandleFunc("/api/scope/add", s.handleScopeAdd)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/events/history", s.handleEventsHistory)
@@ -190,6 +195,14 @@ func (s *Server) auth(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") && !sameOriginRequest(r) {
 			http.Error(w, "origem cruzada bloqueada", http.StatusForbidden)
 			return
+		}
+		// Teto de corpo para toda escrita na API: sem isto, cada json.NewDecoder
+		// dos handlers lê o corpo inteiro na memória — um POST autenticado com
+		// corpo gigante derruba o processo por OOM. 32 MiB cobre briefing, import
+		// de conhecimento e skills com folga.
+		if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead &&
+			strings.HasPrefix(r.URL.Path, "/api/") {
+			r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 		}
 		if s.Token == "" {
 			next.ServeHTTP(w, r)
@@ -411,6 +424,49 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	writeJSON(w, 200, map[string]string{"status": "cancelamento solicitado"})
+}
+
+// handleRuns lista os runs (workers) ativos da missão em curso.
+func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
+	var runs []agent.RunInfo
+	if s.Runs != nil {
+		runs = s.Runs.List()
+	}
+	writeJSON(w, 200, map[string]any{"runs": runs})
+}
+
+// handleRunCancel força a parada de UM run pela tag (ou de todos com all=true),
+// sem passar pelo planner/chat e sem derrubar a missão. O worker cancelado
+// retorna como interrompido, sem registrar veredito.
+func (s *Server) handleRunCancel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "use POST"})
+		return
+	}
+	if s.Runs == nil {
+		writeJSON(w, 503, map[string]string{"error": "sem missão ativa (nenhum run para cancelar)"})
+		return
+	}
+	var req struct {
+		Tag string `json:"tag"`
+		All bool   `json:"all"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.All {
+		tags := s.Runs.CancelAll()
+		writeJSON(w, 200, map[string]any{"status": "runs cancelados", "tags": tags, "n": len(tags)})
+		return
+	}
+	tag := strings.TrimSpace(req.Tag)
+	if tag == "" {
+		writeJSON(w, 400, map[string]string{"error": "informe tag (ex.: \"w87\") ou all:true"})
+		return
+	}
+	if s.Runs.Cancel(tag) {
+		writeJSON(w, 200, map[string]string{"status": "run cancelado", "tag": tag})
+		return
+	}
+	writeJSON(w, 404, map[string]string{"error": "run não encontrado (pode já ter terminado)"})
 }
 
 func (s *Server) handleMissionNote(w http.ResponseWriter, r *http.Request) {

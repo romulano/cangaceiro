@@ -12,12 +12,16 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
+
+const maxFrame = 32 << 20
 
 type wsConn struct {
 	conn net.Conn
 	r    *bufio.Reader
+	mu   sync.Mutex
 }
 
 func wsDial(target string, timeout time.Duration) (*wsConn, error) {
@@ -123,6 +127,8 @@ func (w *wsConn) writeFrame(opcode byte, payload []byte) error {
 	for i := 0; i < n; i++ {
 		masked[i] = payload[i] ^ maskKey[i%4]
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if _, err := w.conn.Write(hdr); err != nil {
 		return err
 	}
@@ -165,6 +171,9 @@ func (w *wsConn) readMessage() ([]byte, error) {
 			if _, err := io.ReadFull(w.r, maskKey[:]); err != nil {
 				return nil, err
 			}
+		}
+		if length > maxFrame {
+			return nil, fmt.Errorf("quadro WS grande demais: %d bytes (máx %d)", length, maxFrame)
 		}
 		data := make([]byte, length)
 		if _, err := io.ReadFull(w.r, data); err != nil {

@@ -155,6 +155,12 @@ func (h *Hub) MissionLog(taskID string) ([]string, int64) {
 	if taskID == "" || h.logsDir == "" {
 		return nil, h.Seq()
 	}
+	// Anti path-traversal: o taskID é sempre um id simples (UUID/slug), nunca um
+	// caminho. Rejeitar qualquer separador ou ".." impede ler arquivos fora de
+	// logsDir via ?task=../../etc/passwd%00 e afins.
+	if strings.ContainsAny(taskID, `/\`) || strings.Contains(taskID, "..") || strings.ContainsRune(taskID, 0) {
+		return nil, h.Seq()
+	}
 	b, err := os.ReadFile(filepath.Join(h.logsDir, taskID+".log"))
 	if err != nil {
 		return nil, h.Seq()

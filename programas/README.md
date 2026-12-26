@@ -101,6 +101,8 @@ condition. É onde escolher a próxima ferramenta.
 | [smbinfo](smbinfo/) | `nxc smb` (fingerprint/auth) | nome/domínio/OS/signing/Null-Auth e validação de credencial/NT hash (`Pwn3d!`) |
 | [sshcred](sshcred/) | `sshpass` + `ssh` na mão | usa uma credencial de SSH **já conhecida** e mede o que ela abre: uma tentativa por execução, sem wordlist; senha também pelo envelope keyboard-interactive (PAM); autenticando, lê `id`, `sudo -n -l`, `getcap -r /` e a user flag |
 | [cockpitcli](cockpitcli/) | — (WebSocket do Cockpit na mão) | roda comando num host via **Cockpit** (9090) só com a credencial de login: login PAM = usuário do sistema com terminal. Cliente WebSocket (RFC 6455) + protocolo de canais do Cockpit, zero dependência |
+| [winrm-exec](winrm-exec/) | `evil-winrm`/`nxc winrm`/`pywinrm` (one-shot) | roda **um** comando num host Windows via **WinRM** (5985/5986) com senha, UPN ou **pass-the-hash**; NTLM na conexão, PowerShell `-EncodedCommand` por padrão (ou `-cmd`); HTTP ou `-ssl` |
+| [winrmcli](winrmcli/) | `evil-winrm`/`winrs` (interativo) | **vários** comandos num shell WinRM só: REPL ou roteiro (`-x`); `-cmd` mantém cwd/ambiente entre comandos. Mesmo núcleo do `winrm-exec` |
 | [revlistener](revlistener/) | `nc -lvnp` | catcher de reverse shell **multi-sessão**, com log, upgrade de PTY e canal de controle (`-ctl`) |
 | [tcprelay](tcprelay/) | `socat TCP-LISTEN,fork TCP:` | relay TCP bidirecional para **pivot** (ADB/container/jump box); binário estático, sem deps |
 | [lfiprobe](lfiprobe/) | — (LFI na mão, uma requisição por vez) | prova **leitura de arquivo** nos pontos que você marcar (`query:`, `body:`, `cookie:`, `header:`, `path`), com wordlist de caminhos e oráculo de base. Só reporta com prova: a assinatura do arquivo na resposta — erro 500 não é achado |
@@ -140,6 +142,10 @@ O que dá para provar sem o alvo foi provado (registrado em cada README):
   conferido por `go test` (a troca SASL não foi testada contra DC ao vivo — está anotado).
 - **smbinfo** — handshake + auth testados de ponta a ponta contra Samba real (`Pwn3d!` e
   rejeição de senha errada).
+- **winrm-exec, winrmcli** — cripto NT/NTLMv2, `psEncode`, parser XML e envelope conferidos
+  por `go test`, e o **fluxo WS-Man inteiro exercitado ponta-a-ponta** contra um servidor
+  roteirizado (handshake NTLM na mesma conexão + Create/Command/Receive/Delete). Não testado
+  contra um host Windows ao vivo — anotado em cada README.
 - **ftpbrute, telnetbrute, smbbrute, mysqlbrute** — `go test` com servidores de mentira
   que reproduzem as armadilhas de cada protocolo, e ponta a ponta contra serviço REAL em
   Docker: vsftpd (`backup:princess`), busybox telnetd (`operador:monkey`), Samba

@@ -48,11 +48,37 @@ func (g *Guard) Check(tool, preview string) (bool, string) {
 		}
 	}
 
+	if g.Scope != nil && (len(g.NetworkTools) == 0 || g.NetworkTools[tool]) {
+		// Endpoints do operador (LLM, proxy, Gaiola, painel) são SEMPRE barrados,
+		// mesmo quando o loopback foi liberado como alvo — a proteção é por
+		// host:porta, não some com o opt-in de loopback.
+		for _, ep := range scope.ConnectEndpoints(preview) {
+			if g.Scope.EndpointDenied(ep) {
+				return false, "endpoint protegido do operador — fora de alcance: " + ep
+			}
+		}
+	}
+
 	if g.Scope != nil && g.Scope.Active() && (len(g.NetworkTools) == 0 || g.NetworkTools[tool]) {
 		if _, out := g.Scope.ClassifyTargets(tool, preview); len(out) > 0 {
 			if !(g.AllowReadFetchOffScope && isResearchRead(tool, preview)) {
 				return false, fmt.Sprintf("fora do escopo autorizado: %s", strings.Join(out, ", "))
 			}
+		}
+	}
+
+	// Aprovação ANTES do RoE: uma ação recusada pelo humano não pode consumir o
+	// teto de rate-limit do RoE — o "hit" só deve contar quando a ação vai de
+	// fato executar. Por isso o RoE é o ÚLTIMO portão (contrato do pacote roe).
+	if !g.AutoApprove {
+		if g.Ask == nil {
+			return false, "sem aprovador configurado"
+		}
+		g.askMu.Lock()
+		approved := g.Ask(tool, preview)
+		g.askMu.Unlock()
+		if !approved {
+			return false, "recusado pelo humano"
 		}
 	}
 
@@ -62,20 +88,7 @@ func (g *Guard) Check(tool, preview string) (bool, string) {
 			return false, "RoE: " + reason
 		}
 	}
-
-	if g.AutoApprove {
-		return true, ""
-	}
-	if g.Ask == nil {
-		return false, "sem aprovador configurado"
-	}
-	g.askMu.Lock()
-	approved := g.Ask(tool, preview)
-	g.askMu.Unlock()
-	if approved {
-		return true, ""
-	}
-	return false, "recusado pelo humano"
+	return true, ""
 }
 
 func isResearchRead(tool, preview string) bool {

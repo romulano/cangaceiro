@@ -201,7 +201,11 @@ func (d *dump) gravarRefs() {
 		if !strings.HasPrefix(nome, "refs/") || strings.ContainsAny(nome, "^*?") {
 			continue
 		}
-		p := filepath.Join(d.op.saida, filepath.FromSlash(nome))
+		x := path.Clean("/" + nome)[1:]
+		if x == "" || strings.HasPrefix(x, "..") {
+			continue
+		}
+		p := filepath.Join(d.op.saida, filepath.FromSlash(x))
 		if os.MkdirAll(filepath.Dir(p), 0o755) != nil {
 			continue
 		}

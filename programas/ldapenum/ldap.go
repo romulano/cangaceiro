@@ -55,6 +55,8 @@ func itoa(n int) string {
 
 const pagedResultsOID = "1.2.840.113556.1.4.319"
 
+const maxLDAPMessage = 64 << 20
+
 const (
 	scopeBase = 0
 	scopeOne  = 1
@@ -113,6 +115,9 @@ func (l *ldapConn) readMessage() (berNode, error) {
 	if err != nil {
 		return berNode{}, err
 	}
+	if total < 0 || total > maxLDAPMessage {
+		return berNode{}, fmt.Errorf("resposta LDAP com tamanho inválido (%d)", total)
+	}
 	full := make([]byte, headerSize+total)
 	if _, err := readFull(l.br, full); err != nil {
 		return berNode{}, err
@@ -130,6 +135,9 @@ func (l *ldapConn) peekLen() (int, int, error) {
 		return int(p[1]), 2, nil
 	}
 	nb := int(p[1] & 0x7f)
+	if nb == 0 || nb > 4 {
+		return 0, 0, fmt.Errorf("resposta LDAP com comprimento inválido")
+	}
 	p, err = l.br.Peek(2 + nb)
 	if err != nil {
 		return 0, 0, err
@@ -137,6 +145,9 @@ func (l *ldapConn) peekLen() (int, int, error) {
 	l2 := 0
 	for i := 0; i < nb; i++ {
 		l2 = l2<<8 | int(p[2+i])
+	}
+	if l2 < 0 {
+		return 0, 0, fmt.Errorf("resposta LDAP com comprimento inválido")
 	}
 	return l2, 2 + nb, nil
 }

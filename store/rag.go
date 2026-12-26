@@ -70,6 +70,7 @@ func (ks *KnowledgeStore) Carregar(itens []Knowledge) {
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
 	ks.items = nil
+	ks.listCache = nil
 	for i := range itens {
 		ks.items = append(ks.items, &itens[i])
 	}

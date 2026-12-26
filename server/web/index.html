@@ -461,6 +461,7 @@ select.inp{appearance:auto}
     <span class="pill" id="h-scope" title="escopo autorizado">escopo: —</span>
     <a class="pill btn" id="h-laudo" href="/api/report" target="_blank">📄 laudo</a>
     <button class="iconbtn" id="h-theme" title="tema claro/escuro">◐</button>
+    <button class="pill btn hidden" id="h-runs" title="matar um run específico (worker) sem derrubar a missão">⛔ runs</button>
     <button class="iconbtn danger hidden" id="h-cancel" title="cancelar missão">■</button>
   </div>
 </header>
@@ -2759,6 +2760,9 @@ function updateHeader(){
   $('#h-metrics').textContent=`${S.counts.assets} ativos · ${S.counts.facts} fatos · ${S.counts.findings} achados`;
   $('#h-scope').textContent='escopo: '+S.scope;
   $('#h-cancel').classList.toggle('hidden',!S.running);
+  const ra=S.runsActive||[];
+  const hr=$('#h-runs');
+  if(hr){ hr.classList.toggle('hidden',!(S.running&&ra.length)); hr.textContent='⛔ runs ('+ra.length+')'; }
 }
 async function poll(){
   try{
@@ -2768,6 +2772,7 @@ async function poll(){
     S.counts={assets:s.assets||0,facts:s.facts||0,findings:s.findings||0};
     S.tasksPending=s.tasks_pending||0; S.curTaskId=s.task_id||''; S.curTaskGoal=s.task||'';
     S.proxyActive=s.proxy_active||''; S.vpnActive=s.vpn_active||'';
+    if(S.running){ try{ const rr=await api('/api/runs'); S.runsActive=(rr&&rr.runs)||[]; }catch(e){} } else { S.runsActive=[]; }
     if(S.running && S.curTaskId && S.streamTaskId!==S.curTaskId){
       const firstBoot=!S._booted;
       S.streamTaskId=S.curTaskId;
@@ -2803,6 +2808,17 @@ async function poll(){
 }
 
 async function stopMission(){ await fetch('/api/mission/cancel',{method:'POST',credentials:'same-origin'}).catch(()=>{}); }
+async function refreshRuns(){ try{ const rr=await api('/api/runs'); S.runsActive=(rr&&rr.runs)||[]; }catch(e){ S.runsActive=[]; } updateHeader(); }
+async function killRun(tag){ try{ await fetch('/api/runs/cancel',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({tag})}); }catch(e){} await refreshRuns(); openRunsModal(); }
+async function killAllRuns(){ try{ await fetch('/api/runs/cancel',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({all:true})}); }catch(e){} await refreshRuns(); }
+function openRunsModal(){
+  const ra=S.runsActive||[];
+  if(!ra.length){ showAlert('Nenhum run ativo agora.','Runs'); return; }
+  const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const rows=ra.map(r=>`<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border)"><div style="min-width:0"><b class="mono">${esc(r.tag)}</b> <span class="mono" style="color:var(--muted-fg)">${(r.elapsed_s|0)}s</span>${r.killed?' <span style="color:var(--muted-fg)">(matando…)</span>':''}<div style="font-size:12px;color:var(--muted-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:48ch">${esc(r.step||'')}</div></div><button class="ibtn danger" data-killtag="${esc(r.tag)}">matar</button></div>`).join('');
+  showModal({title:'Runs ativos — matar sem derrubar a missão',body:'',buttons:[{label:'matar todos',cls:'danger',onClick:killAllRuns},{label:'fechar',cls:'ghost'}]});
+  const mb=$('#modal-body'); if(mb){ mb.innerHTML=rows; mb.querySelectorAll('[data-killtag]').forEach(b=>b.onclick=()=>killRun(b.getAttribute('data-killtag'))); }
+}
 
 function openDrawer(){$('#drawer').classList.add('open');}
 function closeDrawer(){$('#drawer').classList.remove('open');}
@@ -2841,6 +2857,7 @@ $('#h-theme').onclick=()=>{const cur=document.documentElement.getAttribute('data
 (function(){const t=localStorage.getItem('sent.theme');if(t)document.documentElement.setAttribute('data-theme',t);try{localStorage.removeItem('sent.goal');}catch(e){}})();
 
 $('#h-cancel').onclick=stopMission;
+(function(){const b=$('#h-runs'); if(b)b.onclick=openRunsModal;})();
 initChannels(); parseHash(); renderSidebar(); route(); updateHeader();
 window.addEventListener('hashchange',()=>{ const bn=S.nav, bi=S.openTaskId; parseHash(); if(S.nav!==bn||S.openTaskId!==bi) route(); });
 const ev=new EventSource('/api/events');

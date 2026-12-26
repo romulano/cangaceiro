@@ -81,6 +81,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "aviso: -rate acima de 20 req/s viola o freio do modo bounty; limitando a 20")
 		*rate = 20
 	}
+	if *rate < 1 {
+		*rate = 1
+	}
 
 	seeds := builtin
 	if *seedFile != "" {
